@@ -19,6 +19,7 @@ from app.services.incoming_queue_service import count_queue_items
 from app.services.mobile_ws_server import MobileWebSocketServer
 from app.services.settings_service import SettingsService
 from app.ui import theme
+from app.ui.dashboard.page import NewDashboardPage
 from app.ui.dashboard_page import DashboardPage
 from app.ui.exchange_page import ExchangePage
 from app.ui.finance_page import FinancePage
@@ -107,7 +108,7 @@ class MainWindow(QMainWindow):
             is_imei_in_cart_callback=self._is_imei_in_cart,
             parent=self,
         )
-        self.dashboard_page: DashboardPage | None = None
+        self.dashboard_page: DashboardPage | NewDashboardPage | None = None
         self.stock_page: StockPage | None = None
         self.purchase_page: PurchasePage | None = None
         self.incoming_queue_page: IncomingQueuePage | None = None
@@ -215,7 +216,11 @@ class MainWindow(QMainWindow):
             name = button.property("title")
 
             if name in ("MobileStore", "Esasy panel"):
-                page = DashboardPage()
+                page = (
+                    NewDashboardPage()
+                    if SettingsService.get_use_new_dashboard()
+                    else DashboardPage()
+                )
                 page.navigateRequested.connect(self.navigate_to_title)
                 self.dashboard_page = page
             elif name == "Harytlar we sklad":
@@ -228,6 +233,7 @@ class MainWindow(QMainWindow):
                 page = ExchangePage()
             elif name == "Alyşlar":
                 page = PurchasePage()
+                page.navigateRequested.connect(self.navigate_to_title)
                 self.purchase_page = page
             elif name == "Kabul ediş nobaty":
                 page = IncomingQueuePage()
@@ -358,6 +364,8 @@ class MainWindow(QMainWindow):
     def _switch_page(self, index: int) -> None:
         if self.sales_page is not None:
             self.sales_page._hide_live_search_popup()
+        if self.purchase_page is not None and hasattr(self.purchase_page, "_hide_live_search_popup"):
+            self.purchase_page._hide_live_search_popup()
         self.pages.setCurrentIndex(index)
         if 0 <= index < len(self.nav_buttons):
             self.nav_buttons[index].setChecked(True)
@@ -423,10 +431,14 @@ class MainWindow(QMainWindow):
         known_names = (
             "search_input",
             "history_search",
+            "purchase_history_search",
             "journal_search",
             "simurg_search",
             "sup_search",
+            "sales_search",
             "prod_search",
+            "sup_rep_search",
+            "cust_rep_search",
             "glossary_test_input",
         )
         for attr in known_names:
@@ -459,6 +471,29 @@ class MainWindow(QMainWindow):
                 self.settings_page, "sync_sidebar_mode_combo"
             ):
                 self.settings_page.sync_sidebar_mode_combo(clean)
+
+    def apply_dashboard_mode(self, use_new: bool) -> None:
+        """Переключает старую и новую главную панель на лету без перезапуска."""
+        if self.pages.count() == 0:
+            return
+        cur_w = self.pages.widget(0)
+        is_currently_new = isinstance(cur_w, NewDashboardPage)
+        if bool(use_new) == is_currently_new:
+            if hasattr(cur_w, "refresh_data"):
+                cur_w.refresh_data()
+            return
+        was_active = self.pages.currentIndex() == 0
+        self.pages.removeWidget(cur_w)
+        if cur_w is not None:
+            cur_w.deleteLater()
+        new_page: DashboardPage | NewDashboardPage = (
+            NewDashboardPage() if use_new else DashboardPage()
+        )
+        new_page.navigateRequested.connect(self.navigate_to_title)
+        self.dashboard_page = new_page
+        self.pages.insertWidget(0, new_page)
+        if was_active:
+            self.pages.setCurrentIndex(0)
 
     def _build_sidebar(self) -> SlidingSidebar:
         sidebar = SlidingSidebar(

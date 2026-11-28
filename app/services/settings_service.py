@@ -52,11 +52,16 @@ class SettingsService:
         return preset if preset in ("auto_fit", "wrap_full", "compact", "wide_scroll") else "auto_fit"
 
     @staticmethod
+    def set(key: str, value: str) -> None:
+        """Сохраняет одну настройку по ключу."""
+        SettingsService.set_many({key: value})
+
+    @staticmethod
     def set_table_layout_preset(preset: str) -> None:
         clean = (preset or "auto_fit").strip().lower()
         if clean not in ("auto_fit", "wrap_full", "compact", "wide_scroll"):
             clean = "auto_fit"
-        SettingsService.set("table_layout_preset", clean)
+        SettingsService.set_many({"table_layout_preset": clean})
 
     @staticmethod
     def get_all(session: Session | None = None) -> dict[str, str]:
@@ -177,6 +182,7 @@ class SettingsService:
                 row.value = serialized
             else:
                 session.add(Setting(key="product_default_costs", value=serialized))
+            session.flush()
         else:
             SettingsService.set_many({"product_default_costs": serialized})
 
@@ -243,6 +249,66 @@ class SettingsService:
     def set_sidebar_mode(mode: str) -> None:
         clean = mode if mode in ("hover", "expanded", "collapsed") else "hover"
         SettingsService.set_many({"sidebar_mode": clean})
+
+    @staticmethod
+    def get_use_new_dashboard() -> bool:
+        """Включает новую главную панель (по умолчанию выключена до приёмки)."""
+        return SettingsService.get("use_new_dashboard", "0").strip().lower() in ("1", "true", "yes")
+
+    @staticmethod
+    def set_use_new_dashboard(enabled: bool) -> None:
+        SettingsService.set_many({"use_new_dashboard": "1" if enabled else "0"})
+
+    @staticmethod
+    def get_dashboard_analytics_config() -> dict:
+        """Параметры аналитики новой главной: runway, slow_stock, monthly_sales_plan_tmt."""
+        cfg = SettingsService.get_all()
+
+        def _pos_int(key: str, default: int) -> int:
+            try:
+                val = int(cfg.get(key, str(default)))
+                return max(1, val)
+            except (TypeError, ValueError):
+                return default
+
+        raw_plan = (cfg.get("monthly_sales_plan_tmt", "") or "").strip()
+        plan_dec: Decimal | None = None
+        if raw_plan:
+            try:
+                parsed = Decimal(raw_plan.replace(",", "."))
+                if parsed > Decimal(0):
+                    plan_dec = parsed.quantize(Decimal("0.01"))
+            except (InvalidOperation, ValueError):
+                plan_dec = None
+
+        return {
+            "runway_window_days": _pos_int("runway_window_days", 30),
+            "lead_time_days": _pos_int("lead_time_days", 3),
+            "slow_stock_days": _pos_int("slow_stock_days", 30),
+            "monthly_sales_plan_tmt": plan_dec,
+        }
+
+    @staticmethod
+    def set_dashboard_analytics_config(
+        runway_window_days: int = 30,
+        lead_time_days: int = 3,
+        slow_stock_days: int = 30,
+        monthly_sales_plan_tmt: Decimal | float | str | None = None,
+    ) -> None:
+        plan_str = ""
+        if monthly_sales_plan_tmt is not None and str(monthly_sales_plan_tmt).strip() != "":
+            try:
+                val = Decimal(str(monthly_sales_plan_tmt).replace(",", "."))
+                if val > Decimal(0):
+                    plan_str = f"{val:.2f}"
+            except (InvalidOperation, ValueError):
+                plan_str = ""
+        SettingsService.set_many({
+            "runway_window_days": str(max(1, int(runway_window_days))),
+            "lead_time_days": str(max(1, int(lead_time_days))),
+            "slow_stock_days": str(max(1, int(slow_stock_days))),
+            "monthly_sales_plan_tmt": plan_str,
+        })
 
     @staticmethod
     def get_product_remember_fields() -> dict[str, bool]:

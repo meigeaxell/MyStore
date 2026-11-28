@@ -703,6 +703,7 @@ class SalesPage(QWidget):
             | QTableWidget.EditTrigger.AnyKeyPressed
         )
         self.cart_table.itemChanged.connect(self._on_cart_item_changed)
+        self.cart_table.cellDoubleClicked.connect(self._on_cart_cell_double_clicked)
         left.addWidget(self.cart_table, 1)
 
         cart_actions = QHBoxLayout()
@@ -739,6 +740,7 @@ class SalesPage(QWidget):
         self.currency_combo = style_combo(QComboBox())
         self.currency_combo.addItems(["TMT", "USD"])
         self.currency_combo.setCurrentText(SettingsService.get("default_currency", "TMT"))
+        self._last_receipt_currency = self.currency_combo.currentText()
         self.currency_combo.currentTextChanged.connect(self._on_currency_changed)
         grid.addWidget(self.currency_combo, 0, 1)
 
@@ -1697,9 +1699,42 @@ class SalesPage(QWidget):
         return _convert_currency(cost_amt, cost_cur, cur, rate)
 
     def _on_currency_changed(self, new_currency: str) -> None:
+        new_cur = (new_currency or "TMT").strip().upper()
+        old_cur = getattr(self, "_last_receipt_currency", new_cur)
+        rate = Decimal(f"{self.rate_spin.value():.4f}")
         for it in self.cart_items:
-            it["currency"] = new_currency
+            item_cur = (it.get("currency") or old_cur or new_cur).strip().upper()
+            price_dec = Decimal(str(it.get("unit_price", "0.00")))
+            if price_dec > Decimal("0.00") and item_cur != new_cur:
+                it["unit_price"] = _convert_currency(price_dec, item_cur, new_cur, rate)
+            it["currency"] = new_cur
+        self._last_receipt_currency = new_cur
         self._update_cart_table()
+
+    def _on_cart_cell_double_clicked(self, row: int, col: int) -> None:
+        """Двойной клик левой кнопкой по названию строки с qty > 1 разбивает её поштучно."""
+        if col in (self.COL_QTY, self.COL_COST, self.COL_PRICE):
+            return
+        if not (0 <= row < len(self.cart_items)):
+            return
+        item = self.cart_items[row]
+        qty = int(item.get("quantity", 1))
+        if qty <= 1 or item.get("imei"):
+            return
+        split_rows = []
+        for _ in range(qty):
+            copy_item = dict(item)
+            copy_item["quantity"] = 1
+            split_rows.append(copy_item)
+        self.cart_items[row : row + 1] = split_rows
+        self._update_cart_table()
+        self._focus_price_cell(row)
+        show_toast(
+            self,
+            f"«{item['name']}» {qty} bölege bölündi (her biri 1 sany)",
+            kind="info",
+            duration_ms=2600,
+        )
 
     def _on_rate_changed(self) -> None:
         self._update_cart_table()
@@ -1729,7 +1764,10 @@ class SalesPage(QWidget):
             meta = " • ".join(p for p in (item.get("category", ""), bm) if p)
             display_name = f"{item['name']}  ({meta})" if meta else item["name"]
             c_name = QTableWidgetItem(display_name)
-            c_name.setToolTip(display_name)
+            if qty > 1 and not item.get("imei"):
+                c_name.setToolTip(f"{display_name}\n1 sanydan bölmek üçin 2× çep basyň")
+            else:
+                c_name.setToolTip(display_name)
             c_name.setFlags(read_only_flags)
 
             c_imei = QTableWidgetItem(item["imei"] or "—")

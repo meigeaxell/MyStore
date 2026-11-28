@@ -21,3 +21,19 @@ dist/
 Thumbs.db
 *.apk
 *.aab
+
+# Android / Gradle build caches & local config
+android_scanner/.gradle/
+android_scanner/.idea/
+android_scanner/.kotlin/
+android_scanner/build/
+android_scanner/app/build/
+android_scanner/app/release/
+android_scanner/local.properties
+
+# Local working notes & agent configs
+.agents/
+dashboard new.txt
+dashboard_chart_source.txt
+dashboard_fixes_checklist.txt
+ux_ui_agent_research.txt

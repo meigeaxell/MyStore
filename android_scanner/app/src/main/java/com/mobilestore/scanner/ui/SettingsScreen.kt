@@ -70,6 +70,17 @@ fun SettingsScreen(vm: ScannerViewModel) {
     var wifiSsid by remember(config.wifiSsid) { mutableStateOf(config.wifiSsid) }
     var wifiPass by remember(config.wifiPassword) { mutableStateOf(config.wifiPassword) }
     var autoConnectHub by remember(config.autoConnectWifiHub) { mutableStateOf(config.autoConnectWifiHub) }
+    var showQrDialog by remember { mutableStateOf(false) }
+
+    if (showQrDialog) {
+        QrPairingDialog(
+            onQrScanned = { rawQr ->
+                showQrDialog = false
+                vm.pairFromQrPayload(rawQr)
+            },
+            onDismiss = { showQrDialog = false },
+        )
+    }
 
     val chipColors = FilterChipDefaults.filterChipColors(
         selectedContainerColor = AccentBg,
@@ -99,6 +110,44 @@ fun SettingsScreen(vm: ScannerViewModel) {
                 color = RedDanger,
                 fontWeight = FontWeight.SemiBold,
             )
+        }
+
+        // Быстрое подключение в 1 скан QR-кода с экрана ПК
+        Button(
+            onClick = { showQrDialog = true },
+            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) {
+            Text("QR-kod bilen çalt baglan (Wi-Fi + IP + PIN)", fontWeight = FontWeight.Bold)
+        }
+
+        if (wifiStatus.isVpnActive) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = AccentBg),
+                border = BorderStroke(1.dp, AccentOrange),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "VPN açyk. Programma VPN-den aýlanyp geçmäge synanyşýar, ýöne baglanmasa VPN-i öçüriň.",
+                        fontSize = 12.sp,
+                        color = NavyDark,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                        },
+                        border = BorderStroke(1.dp, AccentOrange),
+                    ) {
+                        Text("VPN", color = AccentOrange, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
         }
 
         Card(

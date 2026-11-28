@@ -1,7 +1,9 @@
+import json
 import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -31,7 +33,9 @@ from app.services.mobile_ws_server import MobileWebSocketServer
 from app.services.settings_service import SettingsService
 from app.services.update_service import UpdateService
 from app.ui import theme
+from app.ui.dashboard.widgets.style_picker import DashboardStylePicker
 from app.ui.icons import make_icon
+from app.ui.qr_widget import QrCodeWidget
 from app.ui.widgets import (
     Card,
     apply_table_layout_preset_all,
@@ -260,6 +264,71 @@ class SettingsPage(QWidget):
         stl.addLayout(remember_grid)
         root.addWidget(stock_card)
 
+        # Esasy panel görnüşi (визуальный переключатель Klassiki vs Analitika + параметры аналитики)
+        dash_card = Card()
+        dl = dash_card.body
+        dash_title = QLabel("Esasy panel görnüşi we analitika sazlamalary")
+        dash_title.setObjectName("cardTitle")
+        dl.addWidget(dash_title)
+
+        dash_hint = QLabel(
+            "Islän wagtyňyz Klassiki ýa-da Analitika paneliniň arasynda geçip bilersiňiz — saýlanyňyz dessine ulanylýar."
+        )
+        dash_hint.setObjectName("mutedText")
+        dl.addWidget(dash_hint)
+
+        self.dashboard_style_picker = DashboardStylePicker(self)
+        self.dashboard_style_picker.modeSelected.connect(self._on_dashboard_style_picked)
+        dl.addWidget(self.dashboard_style_picker)
+
+        an_row = QHBoxLayout()
+        an_row.setSpacing(14)
+
+        plan_col = QVBoxLayout()
+        plan_col.setSpacing(4)
+        plan_lbl = QLabel("Aýlyk satyş meýilnamasy (TMT):")
+        plan_lbl.setObjectName("mutedText")
+        self.monthly_plan_input = QLineEdit()
+        self.monthly_plan_input.setMinimumHeight(36)
+        self.monthly_plan_input.setClearButtonEnabled(True)
+        self.monthly_plan_input.setPlaceholderText("Mysal: 50000 (boş = öçük)")
+        self.monthly_plan_input.setToolTip(
+            "Bir aýlyk maksatly satyş jemi (TMT). Analitika panelinde ýerine ýetirilişini görkezýär."
+        )
+        plan_val_re = QDoubleValidator(0.0, 100_000_000.0, 2, self.monthly_plan_input)
+        plan_val_re.setNotation(QDoubleValidator.Notation.StandardNotation)
+        self.monthly_plan_input.setValidator(plan_val_re)
+        plan_col.addWidget(plan_lbl)
+        plan_col.addWidget(self.monthly_plan_input)
+        an_row.addLayout(plan_col, 2)
+
+        slow_col = QVBoxLayout()
+        slow_col.setSpacing(4)
+        slow_lbl = QLabel("Doňan haryt çägi (gün):")
+        slow_lbl.setObjectName("mutedText")
+        self.slow_days_spin = QSpinBox()
+        self.slow_days_spin.setMinimumHeight(36)
+        self.slow_days_spin.setRange(1, 365)
+        self.slow_days_spin.setValue(30)
+        slow_col.addWidget(slow_lbl)
+        slow_col.addWidget(self.slow_days_spin)
+        an_row.addLayout(slow_col, 1)
+
+        runway_col = QVBoxLayout()
+        runway_col.setSpacing(4)
+        runway_lbl = QLabel("Galyndy çaklama penjiresi (gün):")
+        runway_lbl.setObjectName("mutedText")
+        self.runway_days_spin = QSpinBox()
+        self.runway_days_spin.setMinimumHeight(36)
+        self.runway_days_spin.setRange(1, 365)
+        self.runway_days_spin.setValue(30)
+        runway_col.addWidget(runway_lbl)
+        runway_col.addWidget(self.runway_days_spin)
+        an_row.addLayout(runway_col, 1)
+
+        dl.addLayout(an_row)
+        root.addWidget(dash_card)
+
         save_row = QHBoxLayout()
         save_row.addStretch()
         save_btn = make_icon_button("Sazlamalary ýatda sakla", "check", "primary")
@@ -435,7 +504,47 @@ class SettingsPage(QWidget):
         regen_btn.clicked.connect(self._regenerate_mobile_token)
         token_row.addWidget(regen_btn)
         form.addRow("Giriş PIN kody:", token_row)
-        cl.addLayout(form)
+
+        self.ws_wifi_ssid_input = QLineEdit()
+        self.ws_wifi_ssid_input.setMinimumHeight(34)
+        self.ws_wifi_ssid_input.setPlaceholderText("Meýletin: QR üçin Wi-Fi ady (SSID)")
+        self.ws_wifi_ssid_input.textChanged.connect(self._update_mobile_qr)
+        form.addRow("Wi-Fi ady (QR):", self.ws_wifi_ssid_input)
+
+        self.ws_wifi_pass_input = QLineEdit()
+        self.ws_wifi_pass_input.setMinimumHeight(34)
+        self.ws_wifi_pass_input.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
+        self.ws_wifi_pass_input.setPlaceholderText("Meýletin: Wi-Fi paroly")
+        self.ws_wifi_pass_input.textChanged.connect(self._update_mobile_qr)
+        form.addRow("Wi-Fi paroly (QR):", self.ws_wifi_pass_input)
+
+        self.ws_port_spin.valueChanged.connect(self._update_mobile_qr)
+        self.ws_token_input.textChanged.connect(self._update_mobile_qr)
+
+        cfg_and_qr = QHBoxLayout()
+        cfg_and_qr.setSpacing(14)
+        cfg_and_qr.addLayout(form, 1)
+
+        qr_box = QVBoxLayout()
+        qr_box.setSpacing(6)
+        qr_box.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        qr_lbl = QLabel("Telefon bilen skanirläň")
+        qr_lbl.setStyleSheet(f"font-weight: 700; font-size: 9pt; color: {theme.NAVY};")
+        qr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qr_box.addWidget(qr_lbl)
+
+        self.ws_qr_widget = QrCodeWidget(176, self)
+        self.ws_qr_widget.setStyleSheet(f"border: 1px solid {theme.BORDER}; border-radius: 8px;")
+        qr_box.addWidget(self.ws_qr_widget, 0, Qt.AlignmentFlag.AlignCenter)
+
+        self.ws_qr_ip_combo = style_combo(QComboBox())
+        self.ws_qr_ip_combo.setFixedWidth(176)
+        self.ws_qr_ip_combo.setMinimumHeight(30)
+        self.ws_qr_ip_combo.currentTextChanged.connect(self._update_mobile_qr)
+        qr_box.addWidget(self.ws_qr_ip_combo, 0, Qt.AlignmentFlag.AlignCenter)
+        cfg_and_qr.addLayout(qr_box)
+
+        cl.addLayout(cfg_and_qr)
 
         fw_hint = QLabel(
             "Maslahat: kompýuter we Android telefonlar bir Wi-Fi ulgamynda bolmaly. "
@@ -539,6 +648,12 @@ class SettingsPage(QWidget):
             self.table_preset_combo.setCurrentIndex(tbl_idx)
 
         self.sync_sidebar_mode_combo(SettingsService.get_sidebar_mode())
+        self.dashboard_style_picker.set_use_new(SettingsService.get_use_new_dashboard())
+        dash_cfg = SettingsService.get_dashboard_analytics_config()
+        plan_v = dash_cfg.get("monthly_sales_plan_tmt")
+        self.monthly_plan_input.setText(f"{plan_v:.2f}" if plan_v is not None else "")
+        self.slow_days_spin.setValue(int(dash_cfg.get("slow_stock_days", 30)))
+        self.runway_days_spin.setValue(int(dash_cfg.get("runway_window_days", 30)))
 
         remember = SettingsService.get_product_remember_fields()
         for key, chk in self.remember_checkboxes.items():
@@ -578,11 +693,26 @@ class SettingsPage(QWidget):
         self.ws_enabled_chk.setChecked(cfg.get("mobile_server_enabled", "1") == "1")
         self.ws_port_spin.setValue(SettingsService.get_mobile_server_port())
         self.ws_token_input.setText(SettingsService.get_or_create_mobile_token())
+        self.ws_wifi_ssid_input.blockSignals(True)
+        self.ws_wifi_pass_input.blockSignals(True)
+        self.ws_wifi_ssid_input.setText(cfg.get("mobile_wifi_ssid", ""))
+        self.ws_wifi_pass_input.setText(cfg.get("mobile_wifi_password", ""))
+        self.ws_wifi_ssid_input.blockSignals(False)
+        self.ws_wifi_pass_input.blockSignals(False)
 
         port = self.mobile_server.port if self.mobile_server is not None else self.ws_port_spin.value()
         ips = MobileWebSocketServer.get_local_ips()
         urls_text = "   |   ".join(f"ws://{ip}:{port}" for ip in ips)
         self.ws_urls_label.setText(f"Ýerli Wi-Fi ulgamyndaky salgy:  {urls_text}")
+
+        prev_ip = self.ws_qr_ip_combo.currentText()
+        self.ws_qr_ip_combo.blockSignals(True)
+        self.ws_qr_ip_combo.clear()
+        self.ws_qr_ip_combo.addItems(ips)
+        if prev_ip in ips:
+            self.ws_qr_ip_combo.setCurrentText(prev_ip)
+        self.ws_qr_ip_combo.blockSignals(False)
+        self._update_mobile_qr()
 
         if self.mobile_server is not None:
             running = self.mobile_server.is_running()
@@ -633,9 +763,32 @@ class SettingsPage(QWidget):
         else:
             self.ws_log_view.setPlainText(line)
 
+    def _update_mobile_qr(self, *_args) -> None:
+        if not hasattr(self, "ws_qr_widget"):
+            return
+        host = (self.ws_qr_ip_combo.currentText() or "").strip()
+        if not host:
+            ips = MobileWebSocketServer.get_local_ips()
+            host = ips[0] if ips else "127.0.0.1"
+        payload: dict[str, object] = {
+            "app": "mobilestore",
+            "v": 1,
+            "host": host,
+            "port": int(self.ws_port_spin.value()),
+            "token": self.ws_token_input.text().strip(),
+        }
+        ssid = self.ws_wifi_ssid_input.text().strip()
+        wifi_pass = self.ws_wifi_pass_input.text()
+        if ssid:
+            payload["ssid"] = ssid
+            if wifi_pass:
+                payload["pass"] = wifi_pass
+        self.ws_qr_widget.set_payload(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
+
     def _regenerate_mobile_token(self) -> None:
         new_pin = SettingsService.regenerate_mobile_token()
         self.ws_token_input.setText(new_pin)
+        self._update_mobile_qr()
         if self.mobile_server is not None:
             self.mobile_server.disconnect_all()
         show_toast(
@@ -661,6 +814,8 @@ class SettingsPage(QWidget):
                 "mobile_server_enabled": "1" if enabled else "0",
                 "mobile_server_port": str(port),
                 "mobile_server_token": token,
+                "mobile_wifi_ssid": self.ws_wifi_ssid_input.text().strip(),
+                "mobile_wifi_password": self.ws_wifi_pass_input.text(),
             })
         except SQLAlchemyError as e:
             QMessageBox.critical(self, "Ýalňyşlyk", f"Serwer sazlamalaryny ýatda saklap bolmady:\n{e}")
@@ -719,6 +874,14 @@ class SettingsPage(QWidget):
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.backups_table.setItem(i, c, cell)
 
+    def _on_dashboard_style_picked(self, use_new: bool) -> None:
+        SettingsService.set_use_new_dashboard(use_new)
+        win = self.window()
+        if win is not None and hasattr(win, "apply_dashboard_mode"):
+            win.apply_dashboard_mode(use_new)
+        label = "Analitika paneli" if use_new else "Klassiki panel"
+        show_toast(self, f"Esasy panel: {label} saýlandy", kind="success")
+
     def _save_general_settings(self) -> None:
         values = {
             "store_name": self.store_name_input.text().strip() or "MobileStore",
@@ -738,9 +901,25 @@ class SettingsPage(QWidget):
             apply_table_layout_preset_all(preset)
             sb_mode = self.sidebar_mode_combo.currentData() or "hover"
             SettingsService.set_sidebar_mode(sb_mode)
+            use_new_dash = self.dashboard_style_picker.is_new_selected()
+            SettingsService.set_use_new_dashboard(use_new_dash)
+            raw_plan = self.monthly_plan_input.text().strip().replace(",", ".")
+            try:
+                plan_val = float(raw_plan) if raw_plan else 0.0
+            except ValueError:
+                plan_val = 0.0
+            cur_dash_cfg = SettingsService.get_dashboard_analytics_config()
+            SettingsService.set_dashboard_analytics_config(
+                runway_window_days=self.runway_days_spin.value(),
+                lead_time_days=cur_dash_cfg["lead_time_days"],
+                slow_stock_days=self.slow_days_spin.value(),
+                monthly_sales_plan_tmt=plan_val if plan_val > 0 else None,
+            )
             win = self.window()
             if win is not None and hasattr(win, "apply_sidebar_mode"):
                 win.apply_sidebar_mode(sb_mode, persist=False)
+            if win is not None and hasattr(win, "apply_dashboard_mode"):
+                win.apply_dashboard_mode(use_new_dash)
             SettingsService.set_product_remember_fields({
                 key: chk.isChecked() for key, chk in self.remember_checkboxes.items()
             })

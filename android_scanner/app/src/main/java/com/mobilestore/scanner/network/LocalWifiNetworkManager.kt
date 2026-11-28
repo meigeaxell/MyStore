@@ -16,6 +16,7 @@ data class LocalWifiStatus(
     val hasWifiNetwork: Boolean = false,
     val isDedicatedHub: Boolean = false,
     val isRequestingHub: Boolean = false,
+    val isVpnActive: Boolean = false,
     val label: String = "Wi-Fi gözlenýär…",
 )
 
@@ -200,12 +201,22 @@ class LocalWifiNetworkManager(
         updateStatus()
     }
 
+    @Suppress("DEPRECATION")
+    fun isVpnActive(): Boolean {
+        val networks = runCatching { cm.allNetworks }.getOrNull().orEmpty()
+        return networks.any { net ->
+            val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
+            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+    }
+
     private fun updateStatus(overrideMsg: String? = null) {
         val dedicated = dedicatedHubNetwork?.takeIf { isNetworkAliveWifi(it) }
         val passive = passiveWifiNetwork?.takeIf { isNetworkAliveWifi(it) }
+        val vpnOn = isVpnActive()
         val label = when {
             overrideMsg != null -> overrideMsg
-            dedicated != null -> "✔ Wi-Fi hab işjeň (4G bilen bile işleýär)"
+            dedicated != null -> "✔ Wi-Fi hab işjeň (4G/VPN bilen bile işleýär)"
             passive != null -> "✔ Wi-Fi tory işjeň (4G öçürmezden PK-a baglanýar)"
             else -> "Wi-Fi tapylmady (Hotspot / adaty tor ulanylýar)"
         }
@@ -213,6 +224,7 @@ class LocalWifiNetworkManager(
             hasWifiNetwork = dedicated != null || passive != null,
             isDedicatedHub = dedicated != null,
             isRequestingHub = false,
+            isVpnActive = vpnOn,
             label = label,
         )
     }

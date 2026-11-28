@@ -14,8 +14,8 @@ android {
         applicationId = "com.mobilestore.scanner"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.5.7"
+        versionCode = 6
+        versionName = "1.6.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

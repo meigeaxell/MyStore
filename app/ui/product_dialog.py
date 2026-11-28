@@ -48,10 +48,12 @@ class ProductDialog(QDialog):
         parent=None,
         product_id: int | None = None,
         initial_barcode: str = "",
+        initial_name: str = "",
     ) -> None:
         super().__init__(parent)
         self.product_id = product_id
         self.initial_barcode = (initial_barcode or "").strip()
+        self.initial_name = (initial_name or "").strip()
         self.created_product_id: int | None = None
         self._in_stock_imeis_count = 0
         self._is_active = True
@@ -73,6 +75,8 @@ class ProductDialog(QDialog):
             self._apply_remembered_draft()
             if self.initial_barcode:
                 self.barcode_input.setText(self.initial_barcode)
+            if self.initial_name:
+                self.name_input.setText(self.initial_name)
 
         self.name_input.setFocus()
 

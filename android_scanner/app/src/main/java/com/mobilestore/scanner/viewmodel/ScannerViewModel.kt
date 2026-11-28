@@ -190,6 +190,55 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         ws.connect(updated)
     }
 
+    /**
+     * Быстрое сопряжение по QR-коду с экрана ПК:
+     * сохраняет host/port/PIN + опциональный Wi-Fi SSID/пароль,
+     * инициирует подключение к локальному Wi-Fi (с обходом VPN через NET_CAPABILITY_NOT_VPN)
+     * и запускает WebSocket-подключение.
+     */
+    fun pairFromQrPayload(rawQr: String): Pair<Boolean, String> {
+        val trimmed = rawQr.trim()
+        return runCatching {
+            val obj = org.json.JSONObject(trimmed)
+            val appTag = obj.optString("app", "").lowercase()
+            if (appTag != "mobilestore") {
+                return false to "Bu MobileStore QR-kody däl"
+            }
+            val host = obj.optString("host", "").trim()
+            val port = obj.optInt("port", 8765).coerceIn(1024, 65535)
+            val token = obj.optString("token", "").trim()
+            val ssid = obj.optString("ssid", "").trim()
+            val wifiPass = obj.optString("pass", "")
+            if (host.isEmpty() || token.isEmpty()) {
+                return false to "QR-kodda IP ýa-da PIN ýok"
+            }
+
+            val curName = _serverConfig.value.deviceName
+            var updated = app.settings.save(host, port, token, curName)
+            if (ssid.isNotEmpty()) {
+                updated = app.settings.saveWifiHub(ssid, wifiPass, true)
+                _serverConfig.value = updated
+                val (okWifi, wifiMsg) = app.wifiManager.connectToWifiHub(ssid, wifiPass)
+                if (!okWifi) {
+                    showMessage(wifiMsg, isError = true)
+                }
+            } else {
+                _serverConfig.value = updated
+            }
+            ws.connect(updated)
+            val vpnHint = if (app.wifiManager.isVpnActive()) " (VPN açyk bolsa, aýlanyp geçilýär)" else ""
+            val msg = if (ssid.isNotEmpty()) {
+                "QR okaldy: «$ssid» + $host:$port$vpnHint"
+            } else {
+                "QR okaldy: $host:$port baglanýar$vpnHint"
+            }
+            showMessage(msg, isError = false)
+            true to msg
+        }.getOrElse {
+            false to "QR-kody okap bolmady (nädogry format)"
+        }
+    }
+
     fun saveWifiHub(ssid: String, password: String, autoConnect: Boolean) {
         _serverConfig.value = app.settings.saveWifiHub(ssid, password, autoConnect)
     }
