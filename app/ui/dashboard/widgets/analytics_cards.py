@@ -21,6 +21,7 @@ from app.ui import theme
 from app.ui.dashboard.models import (
     ZERO,
     DashboardData,
+    GoalProgress,
     PlanProgress,
     RunwayRow,
     SlowStock,
@@ -548,7 +549,7 @@ class _PlanBarWidget(QWidget):
 
 
 class PlanProgressCard(Card):
-    """Карточка «Aýlyk meýilnama» (выполнение плана месяца)."""
+    """Карточка «Aýlyk meýilnama» с поддержкой нескольких пользовательских целей."""
 
     setPlanClicked = Signal()
 
@@ -561,38 +562,61 @@ class PlanProgressCard(Card):
         title = QLabel("Aýlyk meýilnama")
         title.setObjectName("cardTitle")
         head.addWidget(title, 1)
-        self._status_chip = QLabel("")
-        self._status_chip.setVisible(False)
-        head.addWidget(self._status_chip)
+
+        self._edit_btn = make_button("Düzet", "ghost")
+        self._edit_btn.setFixedHeight(26)
+        self._edit_btn.setToolTip("Aýlyk maksatlary goşmak ýa-da üýtgetmek (Sazlamalar)")
+        self._edit_btn.clicked.connect(self.setPlanClicked.emit)
+        head.addWidget(self._edit_btn)
         self.body.addLayout(head)
 
-        # Состояние с планом
+        # Пул до 5 компактных строк целей (без пересоздания виджетов)
         self._active_box = QWidget()
         al = QVBoxLayout(self._active_box)
         al.setContentsMargins(0, 0, 0, 0)
-        al.setSpacing(6)
-        self._fact_lbl = QLabel("")
-        self._fact_lbl.setStyleSheet(f"font-size: 13pt; font-weight: 800; color: {theme.NAVY};")
-        self._of_lbl = QLabel("")
-        self._of_lbl.setObjectName("mutedText")
-        self._bar = _PlanBarWidget(self)
-        self._note_lbl = QLabel("")
-        self._note_lbl.setStyleSheet(f"font-size: 8.2pt; color: {theme.MUTED};")
-        al.addWidget(self._fact_lbl)
-        al.addWidget(self._of_lbl)
-        al.addWidget(self._bar)
-        al.addWidget(self._note_lbl)
+        al.setSpacing(8)
+        self._goal_rows: list[tuple[QWidget, QLabel, QLabel, QLabel, _PlanBarWidget]] = []
+        for _ in range(5):
+            row_w = QWidget()
+            rv = QVBoxLayout(row_w)
+            rv.setContentsMargins(0, 0, 0, 0)
+            rv.setSpacing(2)
+
+            top_r = QHBoxLayout()
+            top_r.setSpacing(6)
+            lbl_name = QLabel("")
+            lbl_name.setStyleSheet(f"font-size: 8.6pt; font-weight: 700; color: {theme.NAVY};")
+            lbl_val = QLabel("")
+            lbl_val.setStyleSheet(f"font-size: 8.2pt; font-weight: 600; color: {theme.MUTED};")
+            lbl_pct = QLabel("")
+            top_r.addWidget(lbl_name, 1)
+            top_r.addWidget(lbl_val)
+            top_r.addWidget(lbl_pct)
+            rv.addLayout(top_r)
+
+            bar = _PlanBarWidget(row_w)
+            bar.setFixedHeight(13)
+            rv.addWidget(bar)
+
+            row_w.setVisible(False)
+            al.addWidget(row_w)
+            self._goal_rows.append((row_w, lbl_name, lbl_val, lbl_pct, bar))
+
+        self._more_lbl = QLabel("")
+        self._more_lbl.setStyleSheet(f"font-size: 8pt; color: {theme.MUTED};")
+        self._more_lbl.setVisible(False)
+        al.addWidget(self._more_lbl)
         self.body.addWidget(self._active_box)
 
-        # Пустое состояние (план не задан)
+        # Пустое состояние (цели не заданы)
         self._empty_box = QWidget()
         el = QVBoxLayout(self._empty_box)
         el.setContentsMargins(0, 4, 0, 4)
         el.setSpacing(8)
-        em = QLabel("Aýlyk satyş meýilnamasy heniz bellenmedi.")
+        em = QLabel("Aýlyk meýilnama maksatlary heniz bellenmedi (satyş, peýda, Simurg, B/U…).")
         em.setObjectName("mutedText")
         em.setWordWrap(True)
-        set_btn = make_button("Meýilnama belle", "primary")
+        set_btn = make_button("+ Maksat goş", "primary")
         set_btn.setFixedHeight(32)
         set_btn.clicked.connect(self.setPlanClicked.emit)
         el.addWidget(em)
@@ -600,31 +624,72 @@ class PlanProgressCard(Card):
         self.body.addWidget(self._empty_box)
         self.body.addStretch(1)
 
-    def set_data(self, plan: PlanProgress | None) -> None:
-        if plan is None:
+    def set_data(
+        self,
+        plan: PlanProgress | None = None,
+        goals: list[GoalProgress] | None = None,
+    ) -> None:
+        items: list[GoalProgress] = list(goals or [])
+        if not items and plan is not None:
+            items = [
+                GoalProgress(
+                    goal_id="legacy",
+                    label="Umumy satyş",
+                    metric="sales",
+                    segment="all",
+                    currency="TMT",
+                    target=plan.plan_tmt,
+                    fact=plan.fact_tmt,
+                    expected=plan.expected_tmt,
+                    progress_pct=plan.progress_pct,
+                    expected_pct=plan.expected_pct,
+                    behind=plan.behind_tmt,
+                    is_on_track=plan.is_on_track,
+                )
+            ]
+
+        if not items:
             self._active_box.setVisible(False)
             self._empty_box.setVisible(True)
-            self._status_chip.setVisible(False)
             return
 
         self._active_box.setVisible(True)
         self._empty_box.setVisible(False)
-        self._fact_lbl.setText(f"{money_str(plan.fact_tmt)} TMT  ({plan.progress_pct}%)")
-        self._of_lbl.setText(f"Meýilnama: {money_str(plan.plan_tmt)} TMT • Şu güne garaşylýan: {money_str(plan.expected_tmt)} TMT")
-        self._bar.set_values(plan.progress_pct, plan.expected_pct, plan.is_on_track)
 
-        if plan.is_on_track:
-            self._status_chip.setText("Grafikde")
-            self._status_chip.setStyleSheet(
-                f"background: {theme.PROFIT_BG}; color: {theme.PROFIT_TEXT}; "
-                "border-radius: 8px; padding: 2px 8px; font-size: 8pt; font-weight: 700;"
-            )
-            self._note_lbl.setText("Satyş depgini aýlyk meýilnama laýyk gidýär")
+        for idx, (row_w, lbl_name, lbl_val, lbl_pct, bar) in enumerate(self._goal_rows):
+            if idx < len(items):
+                g = items[idx]
+                lbl_name.setText(g.label)
+                cur_sym = "$" if g.currency == "USD" else ""
+                cur_sfx = "" if g.currency == "USD" else " TMT"
+                lbl_val.setText(f"{cur_sym}{money_str(g.fact)} / {cur_sym}{money_str(g.target)}{cur_sfx}")
+                lbl_pct.setText(f"{g.progress_pct}%")
+                if g.is_on_track:
+                    lbl_pct.setStyleSheet(
+                        f"background: {theme.PROFIT_BG}; color: {theme.PROFIT_TEXT}; "
+                        "border-radius: 7px; padding: 1px 6px; font-size: 7.8pt; font-weight: 700;"
+                    )
+                    status_txt = "Grafikde gidýär"
+                else:
+                    lbl_pct.setStyleSheet(
+                        f"background: {theme.WARN_BG}; color: {theme.WARN_TEXT}; "
+                        "border-radius: 7px; padding: 1px 6px; font-size: 7.8pt; font-weight: 700;"
+                    )
+                    status_txt = f"Grafikden yza: {cur_sym}{money_str(g.behind)}{cur_sfx}"
+                bar.set_values(g.progress_pct, g.expected_pct, g.is_on_track)
+                row_w.setToolTip(
+                    f"{g.label}\n"
+                    f"Hakyky: {cur_sym}{money_str(g.fact)}{cur_sfx} ({g.progress_pct}%)\n"
+                    f"Maksat: {cur_sym}{money_str(g.target)}{cur_sfx}\n"
+                    f"Şu güne garaşylýan: {cur_sym}{money_str(g.expected)}{cur_sfx} ({g.expected_pct}%)\n"
+                    f"{status_txt}"
+                )
+                row_w.setVisible(True)
+            else:
+                row_w.setVisible(False)
+
+        if len(items) > 5:
+            self._more_lbl.setText(f"we ýene +{len(items) - 5} maksat (Sazlamalarda)")
+            self._more_lbl.setVisible(True)
         else:
-            self._status_chip.setText(f"Yza: {money_str(plan.behind_tmt)} TMT")
-            self._status_chip.setStyleSheet(
-                f"background: {theme.WARN_BG}; color: {theme.WARN_TEXT}; "
-                "border-radius: 8px; padding: 2px 8px; font-size: 8pt; font-weight: 700;"
-            )
-            self._note_lbl.setText(f"Grafikden {money_str(plan.behind_tmt)} TMT yza galýar")
-        self._status_chip.setVisible(True)
+            self._more_lbl.setVisible(False)

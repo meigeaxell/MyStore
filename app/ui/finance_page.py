@@ -1,4 +1,4 @@
-from datetime import date, datetime, time
+from datetime import datetime, time
 from decimal import Decimal
 
 from PySide6.QtCore import QDate, Qt
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QSpinBox,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -33,8 +33,9 @@ from app.services.settings_service import SettingsService
 from app.ui import theme
 from app.ui.icons import make_icon
 from app.ui.purchase_page import PurchaseDetailsDialog
-from app.ui.receipt_printer import export_shift_report_pdf
+from app.ui.report_widgets import CategoryBreakdownBar, ReportKpiCard
 from app.ui.sales_page import SaleDetailsDialog
+from app.ui.table_system import BulkActionBar, export_table_to_csv, summarize_selected_rows
 from app.ui.widgets import (
     NUM_ALIGN,
     Card,
@@ -53,7 +54,13 @@ from app.ui.widgets import (
 class ExpenseDialog(QDialog):
     """Окно регистрации операционного расхода магазина."""
 
-    def __init__(self, parent=None) -> None:
+    def __init__(
+        self,
+        parent=None,
+        initial_category: str = "",
+        initial_amount: float | Decimal | None = None,
+        initial_currency: str = "",
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Çykdajy hasaba almak")
         self.setMinimumWidth(450)
@@ -117,6 +124,12 @@ class ExpenseDialog(QDialog):
         root.addLayout(buttons)
 
         configure_dialog_buttons(self, save_btn, cancel_btn)
+        if initial_category:
+            self.category_input.setCurrentText(initial_category)
+        if initial_currency in ("TMT", "USD"):
+            self.currency_combo.setCurrentText(initial_currency)
+        if initial_amount is not None and float(initial_amount) > 0:
+            self.amount_spin.setValue(float(initial_amount))
         self.amount_spin.setFocus()
         self.amount_spin.selectAll()
 
@@ -418,412 +431,8 @@ class SimurgPayoutDialog(QDialog):
             QMessageBox.warning(self, "Ýalňyşlyk", str(err))
 
 
-class ShiftAndCashDialog(QDialog):
-    """Единое окно закрытия смены (Z-отчёт), сверки кассы и пересчёта купюр (TMT + USD)."""
-
-    TMT_DENOMS = (500, 100, 50, 20, 10, 5, 1)
-    USD_DENOMS = (100, 50, 20, 10, 5, 1)
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Smena we kassa sanawy (Z-hasabat)")
-        self.setMinimumSize(720, 580)
-        self.setStyleSheet(theme.STYLE)
-
-        self.tmt_spins: dict[int, QSpinBox] = {}
-        self.usd_spins: dict[int, QSpinBox] = {}
-        self._load_shift_stats()
-        self._build_ui()
-        self._recalculate_diff()
-        self._recalculate_bills()
-
-    def _load_shift_stats(self) -> None:
-        today = date.today()
-        t_start = datetime.combine(today, time.min)
-        t_end = datetime.combine(today, time.max)
-        with SessionLocal() as session:
-            balances = FinanceService.get_register_balances(session)
-            flow = FinanceService.get_period_cash_summary(session, t_start, t_end)
-            sales_rep = ReportService.get_sales_report(session, t_start, t_end)
-            profit_rep = ReportService.get_profit_report(session, t_start, t_end)
-            session.commit()
-
-        self.usd_expected = balances["usd_balance"]
-        self.tmt_expected = balances["tmt_balance"]
-        self.usd_income = flow["USD"]["income"]
-        self.usd_expense = flow["USD"]["expense"]
-        self.tmt_income = flow["TMT"]["income"]
-        self.tmt_expense = flow["TMT"]["expense"]
-        self.receipts_count = sales_rep["active_receipts_count"]
-        self.profit_usd = profit_rep["by_currency"]["USD"]["gross_profit"]
-        self.profit_tmt = profit_rep["by_currency"]["TMT"]["gross_profit"]
-
-    def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(12)
-
-        title = QLabel("Smena ýapmak we kassany sanamak")
-        title.setObjectName("pageTitle")
-        root.addWidget(title)
-
-        summary = QLabel(
-            f"Şu günki çekler: <b>{self.receipts_count}</b>   |   "
-            f"Peýda: <b>${money_str(self.profit_usd)} USD / {money_str(self.profit_tmt)} TMT</b>\n"
-            f"Girdeji: +${money_str(self.usd_income)} USD / +{money_str(self.tmt_income)} TMT   |   "
-            f"Çykdajy: −${money_str(self.usd_expense)} USD / −{money_str(self.tmt_expense)} TMT"
-        )
-        summary.setObjectName("mutedText")
-        summary.setWordWrap(True)
-        root.addWidget(summary)
-
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_shift_tab(), make_icon("lock", theme.NAVY, 16), "Smena barlagy (Z-hasabat)")
-        self.tabs.addTab(self._build_bills_tab(), make_icon("calc", theme.NAVY, 16), "Kupýura sanawy (TMT + USD)")
-        root.addWidget(self.tabs, 1)
-
-        footer = QHBoxLayout()
-        self.adjust_btn = make_icon_button("Kassany hakyky pul boýunça deňle", "scale")
-        self.adjust_btn.clicked.connect(self._apply_reconciliation)
-        footer.addWidget(self.adjust_btn)
-
-        footer.addStretch()
-
-        close_btn = make_button("Ýap")
-        close_btn.clicked.connect(self.accept)
-        pdf_btn = make_icon_button("Z-hasabaty PDF-de ýatda sakla", "print", "primary")
-        pdf_btn.clicked.connect(self._export_pdf)
-        footer.addWidget(close_btn)
-        footer.addWidget(pdf_btn)
-        root.addLayout(footer)
-
-        configure_dialog_buttons(self, pdf_btn, close_btn)
-
-    def _build_shift_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(12)
-
-        grid = QGridLayout()
-        grid.setVerticalSpacing(10)
-        grid.setHorizontalSpacing(14)
-
-        grid.addWidget(QLabel("<b>Kassa walýutasy</b>"), 0, 0)
-        grid.addWidget(QLabel("<b>Programmadaky galyndy</b>"), 0, 1)
-        grid.addWidget(QLabel("<b>Hakyky nagt pul</b>"), 0, 2)
-        grid.addWidget(QLabel("<b>Tapawut</b>"), 0, 3)
-
-        grid.addWidget(QLabel("Kassa USD ($):"), 1, 0)
-        self.exp_usd_lbl = QLabel(f"${money_str(self.usd_expected)}")
-        self.exp_usd_lbl.setStyleSheet("font-weight: 700;")
-        grid.addWidget(self.exp_usd_lbl, 1, 1)
-
-        self.actual_usd_spin = QDoubleSpinBox()
-        self.actual_usd_spin.setRange(0, 100000000)
-        self.actual_usd_spin.setDecimals(2)
-        self.actual_usd_spin.setValue(float(self.usd_expected))
-        self.actual_usd_spin.valueChanged.connect(self._recalculate_diff)
-        grid.addWidget(self.actual_usd_spin, 1, 2)
-
-        self.diff_usd_lbl = QLabel("$0.00")
-        grid.addWidget(self.diff_usd_lbl, 1, 3)
-
-        grid.addWidget(QLabel("Kassa TMT (m.):"), 2, 0)
-        self.exp_tmt_lbl = QLabel(f"{money_str(self.tmt_expected)} m.")
-        self.exp_tmt_lbl.setStyleSheet("font-weight: 700;")
-        grid.addWidget(self.exp_tmt_lbl, 2, 1)
-
-        self.actual_tmt_spin = QDoubleSpinBox()
-        self.actual_tmt_spin.setRange(0, 100000000)
-        self.actual_tmt_spin.setDecimals(2)
-        self.actual_tmt_spin.setValue(float(self.tmt_expected))
-        self.actual_tmt_spin.valueChanged.connect(self._recalculate_diff)
-        grid.addWidget(self.actual_tmt_spin, 2, 2)
-
-        self.diff_tmt_lbl = QLabel("0.00 m.")
-        grid.addWidget(self.diff_tmt_lbl, 2, 3)
-
-        lay.addLayout(grid)
-
-        self.combined_actual_lbl = QLabel()
-        self.combined_actual_lbl.setStyleSheet(
-            f"background: #EFF6FF; color: {theme.NAVY}; border: 1px solid #BFDBFE; "
-            "border-radius: 8px; padding: 10px 12px; font-weight: 700;"
-        )
-        lay.addWidget(self.combined_actual_lbl)
-
-        self.status_banner = QLabel()
-        self.status_banner.setWordWrap(True)
-        lay.addWidget(self.status_banner)
-
-        tip = QLabel(
-            "Maslahat: «Kupýura sanawy» goýmasynda kagyz pullary sanasaňyz, hakyky mukdarlar bu ýere awtomatiki geçer."
-        )
-        tip.setObjectName("mutedText")
-        tip.setWordWrap(True)
-        lay.addWidget(tip)
-        lay.addStretch()
-        return w
-
-    def _build_bills_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(10)
-
-        rate_row = QHBoxLayout()
-        rate_row.addWidget(QLabel("Kurs (1 USD = X TMT):"))
-        self.rate_spin = QDoubleSpinBox()
-        self.rate_spin.setRange(0.0001, 100000)
-        self.rate_spin.setDecimals(4)
-        self.rate_spin.setValue(float(SettingsService.get_default_exchange_rate()))
-        self.rate_spin.valueChanged.connect(self._recalculate_bills)
-        rate_row.addWidget(self.rate_spin)
-        rate_row.addStretch()
-
-        clear_btn = make_button("Arassala")
-        clear_btn.clicked.connect(self._clear_bills)
-        rate_row.addWidget(clear_btn)
-
-        sync_btn = make_icon_button("Smena barlagyna geçir", "export")
-        sync_btn.clicked.connect(self._sync_bills_to_shift)
-        rate_row.addWidget(sync_btn)
-        lay.addLayout(rate_row)
-
-        cols = QHBoxLayout()
-        cols.setSpacing(14)
-
-        tmt_card = Card(margins=(12, 10, 12, 10), spacing=6)
-        t_head = QLabel("TMT kupýuralar")
-        t_head.setObjectName("cardTitle")
-        tmt_card.body.addWidget(t_head)
-
-        t_grid = QGridLayout()
-        t_grid.setSpacing(5)
-        for idx, denom in enumerate(self.TMT_DENOMS):
-            t_grid.addWidget(QLabel(f"{denom} TMT ×"), idx, 0)
-            sp = QSpinBox()
-            sp.setRange(0, 100000)
-            sp.setMinimumHeight(28)
-            sp.valueChanged.connect(self._recalculate_bills)
-            self.tmt_spins[denom] = sp
-            t_grid.addWidget(sp, idx, 1)
-        t_grid.addWidget(QLabel("Teňňe / goşmaça:"), len(self.TMT_DENOMS), 0)
-        self.tmt_extra = QDoubleSpinBox()
-        self.tmt_extra.setRange(0, 10000000)
-        self.tmt_extra.setDecimals(2)
-        self.tmt_extra.valueChanged.connect(self._recalculate_bills)
-        t_grid.addWidget(self.tmt_extra, len(self.TMT_DENOMS), 1)
-        tmt_card.body.addLayout(t_grid)
-
-        self.tmt_bills_lbl = QLabel("Sanalan TMT: 0.00")
-        self.tmt_bills_lbl.setStyleSheet(f"font-weight: 700; color: {theme.TEAL};")
-        tmt_card.body.addWidget(self.tmt_bills_lbl)
-        cols.addWidget(tmt_card, 1)
-
-        usd_card = Card(margins=(12, 10, 12, 10), spacing=6)
-        u_head = QLabel("USD kupýuralar")
-        u_head.setObjectName("cardTitle")
-        usd_card.body.addWidget(u_head)
-
-        u_grid = QGridLayout()
-        u_grid.setSpacing(5)
-        for idx, denom in enumerate(self.USD_DENOMS):
-            u_grid.addWidget(QLabel(f"${denom} USD ×"), idx, 0)
-            sp = QSpinBox()
-            sp.setRange(0, 100000)
-            sp.setMinimumHeight(28)
-            sp.valueChanged.connect(self._recalculate_bills)
-            self.usd_spins[denom] = sp
-            u_grid.addWidget(sp, idx, 1)
-        u_grid.addWidget(QLabel("Sent / goşmaça:"), len(self.USD_DENOMS), 0)
-        self.usd_extra = QDoubleSpinBox()
-        self.usd_extra.setRange(0, 10000000)
-        self.usd_extra.setDecimals(2)
-        self.usd_extra.valueChanged.connect(self._recalculate_bills)
-        u_grid.addWidget(self.usd_extra, len(self.USD_DENOMS), 1)
-        usd_card.body.addLayout(u_grid)
-
-        self.usd_bills_lbl = QLabel("Sanalan USD: $0.00")
-        self.usd_bills_lbl.setStyleSheet(f"font-weight: 700; color: {theme.NAVY};")
-        usd_card.body.addWidget(self.usd_bills_lbl)
-        cols.addWidget(usd_card, 1)
-
-        lay.addLayout(cols)
-
-        self.bills_grand_lbl = QLabel()
-        self.bills_grand_lbl.setStyleSheet(
-            f"background: #F8FAFC; border: 1px solid {theme.BORDER}; border-radius: 8px; "
-            f"padding: 8px 12px; font-weight: 800; color: {theme.NAVY};"
-        )
-        lay.addWidget(self.bills_grand_lbl)
-        return w
-
-    def _clear_bills(self) -> None:
-        for sp in (*self.tmt_spins.values(), *self.usd_spins.values()):
-            sp.setValue(0)
-        self.tmt_extra.setValue(0.0)
-        self.usd_extra.setValue(0.0)
-
-    def _get_bills_totals(self) -> tuple[Decimal, Decimal, Decimal]:
-        tmt_sum = sum(Decimal(d) * sp.value() for d, sp in self.tmt_spins.items()) + Decimal(
-            f"{self.tmt_extra.value():.2f}"
-        )
-        usd_sum = sum(Decimal(d) * sp.value() for d, sp in self.usd_spins.items()) + Decimal(
-            f"{self.usd_extra.value():.2f}"
-        )
-        rate = Decimal(f"{self.rate_spin.value():.4f}")
-        return tmt_sum.quantize(Decimal("0.01")), usd_sum.quantize(Decimal("0.01")), rate
-
-    def _recalculate_bills(self) -> None:
-        tmt_sum, usd_sum, rate = self._get_bills_totals()
-        total_tmt = (tmt_sum + usd_sum * rate).quantize(Decimal("0.01"))
-        total_usd = (usd_sum + (tmt_sum / rate)).quantize(Decimal("0.01"))
-        self.tmt_bills_lbl.setText(f"Sanalan TMT: {tmt_sum:,.2f} TMT")
-        self.usd_bills_lbl.setText(f"Sanalan USD: ${usd_sum:,.2f} USD")
-        self.bills_grand_lbl.setText(
-            f"JEMI SANALAN:   {total_tmt:,.2f} TMT   •   ${total_usd:,.2f} USD"
-        )
-        if tmt_sum > 0 or usd_sum > 0:
-            self.actual_tmt_spin.blockSignals(True)
-            self.actual_usd_spin.blockSignals(True)
-            if tmt_sum > 0:
-                self.actual_tmt_spin.setValue(float(tmt_sum))
-            if usd_sum > 0:
-                self.actual_usd_spin.setValue(float(usd_sum))
-            self.actual_tmt_spin.blockSignals(False)
-            self.actual_usd_spin.blockSignals(False)
-            self._recalculate_diff()
-
-    def _sync_bills_to_shift(self) -> None:
-        tmt_sum, usd_sum, _rate = self._get_bills_totals()
-        self.actual_tmt_spin.setValue(float(tmt_sum))
-        self.actual_usd_spin.setValue(float(usd_sum))
-        self.tabs.setCurrentIndex(0)
-        show_toast(self, "Sanalan pul smena barlagyna geçirildi.", kind="info")
-
-    def _recalculate_diff(self) -> None:
-        act_usd = Decimal(f"{self.actual_usd_spin.value():.2f}")
-        act_tmt = Decimal(f"{self.actual_tmt_spin.value():.2f}")
-        rate = Decimal(f"{self.rate_spin.value():.4f}") if hasattr(self, "rate_spin") else SettingsService.get_default_exchange_rate()
-        diff_usd = act_usd - self.usd_expected
-        diff_tmt = act_tmt - self.tmt_expected
-
-        u_sign = "+" if diff_usd > 0 else ""
-        t_sign = "+" if diff_tmt > 0 else ""
-        self.diff_usd_lbl.setText(f"{u_sign}{money_str(diff_usd)} USD")
-        self.diff_tmt_lbl.setText(f"{t_sign}{money_str(diff_tmt)} TMT")
-
-        self.diff_usd_lbl.setStyleSheet(
-            f"font-weight: 700; color: {theme.GREEN if diff_usd == 0 else theme.RED};"
-        )
-        self.diff_tmt_lbl.setStyleSheet(
-            f"font-weight: 700; color: {theme.GREEN if diff_tmt == 0 else theme.RED};"
-        )
-
-        tot_tmt = (act_tmt + act_usd * rate).quantize(Decimal("0.01"))
-        tot_usd = (act_usd + (act_tmt / rate)).quantize(Decimal("0.01"))
-        self.combined_actual_lbl.setText(
-            f"Hakyky jemi kassa (kurs {rate:.2f}):   {tot_tmt:,.2f} TMT   •   ${tot_usd:,.2f} USD"
-        )
-
-        has_diff = diff_usd != Decimal("0.00") or diff_tmt != Decimal("0.00")
-        self.adjust_btn.setEnabled(has_diff)
-        if not has_diff:
-            self.status_banner.setText("Iki kassadaky hakyky nagt pul hasaplanan galyndy bilen doly gabat gelýär.")
-            self.status_banner.setStyleSheet(
-                f"padding: 8px 10px; border-radius: 8px; background: #EAF7EF; color: {theme.GREEN}; font-weight: 600;"
-            )
-        else:
-            self.status_banner.setText(
-                "Programma bilen hakyky nagt puluň arasynda tapawut tapyldy. "
-                "«Kassany hakyky pul boýunça deňle» düwmesi bilen düzediş geçirip bilersiňiz."
-            )
-            self.status_banner.setStyleSheet(
-                f"padding: 8px 10px; border-radius: 8px; background: #FFF3E6; color: {theme.ACCENT}; font-weight: 600;"
-            )
-
-    def _apply_reconciliation(self) -> None:
-        act_usd = Decimal(f"{self.actual_usd_spin.value():.2f}")
-        act_tmt = Decimal(f"{self.actual_tmt_spin.value():.2f}")
-        diff_usd = act_usd - self.usd_expected
-        diff_tmt = act_tmt - self.tmt_expected
-        if diff_usd == 0 and diff_tmt == 0:
-            return
-
-        ans = QMessageBox.question(
-            self,
-            "Kassany deňlemek",
-            f"Kassa balanslaryny hakyky pula deňlemelimi?\n"
-            f"• USD düzedişi: {diff_usd:+,.2f} USD (täze: ${act_usd:,.2f})\n"
-            f"• TMT düzedişi: {diff_tmt:+,.2f} TMT (täze: {act_tmt:,.2f})",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if ans != QMessageBox.StandardButton.Yes:
-            return
-
-        rate = Decimal(f"{self.rate_spin.value():.4f}")
-        try:
-            with SessionLocal() as session:
-                if diff_usd != 0:
-                    FinanceService.record_cash_adjustment(
-                        session=session,
-                        direction="income" if diff_usd > 0 else "expense",
-                        amount=abs(diff_usd),
-                        currency="USD",
-                        exchange_rate=rate,
-                        reason="Smena we kassa barlagy",
-                    )
-                if diff_tmt != 0:
-                    FinanceService.record_cash_adjustment(
-                        session=session,
-                        direction="income" if diff_tmt > 0 else "expense",
-                        amount=abs(diff_tmt),
-                        currency="TMT",
-                        exchange_rate=rate,
-                        reason="Smena we kassa barlagy",
-                    )
-                session.commit()
-            self._load_shift_stats()
-            self.exp_usd_lbl.setText(f"${money_str(self.usd_expected)}")
-            self.exp_tmt_lbl.setText(f"{money_str(self.tmt_expected)} m.")
-            self._recalculate_diff()
-            show_toast(self, "Kassa balanslary hakyky galyndy boýunça deňlendi.", kind="success")
-        except (ValueError, TypeError, SQLAlchemyError) as err:
-            QMessageBox.warning(self, "Ýalňyşlyk", str(err))
-
-    def _export_pdf(self) -> None:
-        act_usd = Decimal(f"{self.actual_usd_spin.value():.2f}")
-        act_tmt = Decimal(f"{self.actual_tmt_spin.value():.2f}")
-        export_shift_report_pdf(
-            {
-                "usd_income": self.usd_income,
-                "usd_expense": self.usd_expense,
-                "tmt_income": self.tmt_income,
-                "tmt_expense": self.tmt_expense,
-                "usd_expected": self.usd_expected,
-                "tmt_expected": self.tmt_expected,
-                "usd_actual": act_usd,
-                "tmt_actual": act_tmt,
-                "usd_diff": act_usd - self.usd_expected,
-                "tmt_diff": act_tmt - self.tmt_expected,
-                "receipts_count": self.receipts_count,
-                "profit_usd": self.profit_usd,
-                "profit_tmt": self.profit_tmt,
-            },
-            self,
-        )
-
-
-# Обратная совместимость имён классов для существующих тестов и импортов
-ShiftCloseDialog = ShiftAndCashDialog
-CashCountDialog = ShiftAndCashDialog
-
-
 class FinancePage(QWidget):
-    """Страница «Финансы»: объединённый баланс кассы, Simurg, стоимость склада, поставщики и журнал."""
+    """Страница «Финансы»: объединённый баланс кассы, Simurg, стоимость склада, поставщики, расходы и журнал."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -832,12 +441,16 @@ class FinancePage(QWidget):
         self.simurg_rows: list[dict] = []
         self.simurg_summary: dict = {}
         self.supplier_rows: list[dict] = []
+        self.expense_rows: list = []
 
         self._build_ui()
         self.refresh_data()
 
     def open_simurg_tab(self) -> None:
         self.tabs.setCurrentIndex(1)
+
+    def open_expenses_tab(self) -> None:
+        self.tabs.setCurrentIndex(3)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -857,6 +470,10 @@ class FinancePage(QWidget):
         title_col.addWidget(subtitle)
         header.addLayout(title_col, 1)
 
+        add_exp_btn = make_icon_button("+ Çykdajy ýaz", "plus", "secondary")
+        add_exp_btn.clicked.connect(lambda: self._open_expense_dialog())
+        header.addWidget(add_exp_btn)
+
         adjust_btn = make_button("Düzediş / Storno")
         adjust_btn.clicked.connect(self._open_adjustment_dialog)
         header.addWidget(adjust_btn)
@@ -864,10 +481,6 @@ class FinancePage(QWidget):
         zero_cash_btn = make_icon_button("Kassany nolla", "trash", "danger")
         zero_cash_btn.clicked.connect(self._zero_cash_dialog)
         header.addWidget(zero_cash_btn)
-
-        shift_cash_btn = make_icon_button("Smena we kassa sanawy", "lock", "dark")
-        shift_cash_btn.clicked.connect(self._open_shift_and_cash_dialog)
-        header.addWidget(shift_cash_btn)
 
         refresh_btn = make_icon_button("Täzele", "refresh", "primary")
         refresh_btn.clicked.connect(self.refresh_data)
@@ -936,6 +549,7 @@ class FinancePage(QWidget):
         self.tabs.addTab(self._create_journal_tab(), "Maliýe amallary žurnaly")
         self.tabs.addTab(self._create_simurg_tab(), make_icon("bank", theme.NAVY, 16), "Simurg hasaplaşyklary")
         self.tabs.addTab(self._create_supplier_debts_tab(), "Üpjün edijiler bilen hasaplaşyk")
+        self.tabs.addTab(self._create_expenses_tab(), make_icon("wallet", theme.NAVY, 16), "Çykdajylar")
         root.addWidget(self.tabs, 1)
 
     def _build_clean_card(
@@ -1122,6 +736,16 @@ class FinancePage(QWidget):
             sc.activated.connect(self._open_selected_simurg_sale)
         layout.addWidget(self.simurg_table, 1)
 
+        self.simurg_bulk_bar = BulkActionBar(self)
+        self.simurg_bulk_bar.add_action("Saýlananlary tölenen et", self._collect_selected_simurg_rows, "primary")
+        self.simurg_bulk_bar.add_action(
+            "CSV eksport",
+            lambda: export_table_to_csv(self.simurg_table, self, selected_only=True, default_name="simurg_selected.csv"),
+        )
+        self.simurg_bulk_bar.clearSelectionRequested.connect(self.simurg_table.clearSelection)
+        self.simurg_table.itemSelectionChanged.connect(self._on_simurg_selection_changed)
+        layout.addWidget(self.simurg_bulk_bar)
+
         self.simurg_footer_label = QLabel()
         self.simurg_footer_label.setObjectName("mutedText")
         layout.addWidget(self.simurg_footer_label)
@@ -1250,6 +874,7 @@ class FinancePage(QWidget):
         self._load_journal()
         self._load_simurg_table()
         self._load_supplier_payables()
+        self._load_expenses_tab()
 
     def _on_journal_date_changed(self, *_args) -> None:
         if not self.use_date_filter.isChecked():
@@ -1436,15 +1061,329 @@ class FinancePage(QWidget):
                     cell.setForeground(QColor(theme.RED))
                 self.sup_table.setItem(i, c, cell)
 
+    def _create_expenses_tab(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
+
+        # KPI row for Expenses: Period total, Net Profit after expenses, Top category
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(12)
+        self.exp_kpi_total = ReportKpiCard("Döwür çykdajylary", theme.DANGER)
+        self.exp_kpi_net = ReportKpiCard("Arassa peýda (Peýda − Çykdajy)", theme.PROFIT)
+        self.exp_kpi_top = ReportKpiCard("Iň uly çykdajy maddasy", theme.ACCENT)
+        kpi_row.addWidget(self.exp_kpi_total, 1)
+        kpi_row.addWidget(self.exp_kpi_net, 1)
+        kpi_row.addWidget(self.exp_kpi_top, 1)
+        layout.addLayout(kpi_row)
+
+        # Category structure bar
+        self.exp_breakdown_bar = CategoryBreakdownBar("Kategoriýalar boýunça çykdajy paýlanyşy", self)
+        layout.addWidget(self.exp_breakdown_bar)
+
+        # Quick category templates + filters
+        quick_row = QHBoxLayout()
+        quick_row.setSpacing(6)
+        q_lbl = QLabel("Çalt goşmak:")
+        q_lbl.setObjectName("mutedText")
+        quick_row.addWidget(q_lbl)
+        for preset_cat in ("Kärende", "Aýlyk", "Kommunal hyzmatlar", "Mahabat we marketing", "Logistika we eltip bermek"):
+            chip = QPushButton(f"+ {preset_cat}")
+            chip.setObjectName("chip")
+            chip.setAutoDefault(False)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.clicked.connect(lambda _=False, c=preset_cat: self._open_expense_dialog(preset_category=c))
+            quick_row.addWidget(chip)
+        quick_row.addStretch(1)
+        layout.addLayout(quick_row)
+
+        filters = QHBoxLayout()
+        filters.setSpacing(8)
+        self.exp_period_combo = style_combo(QComboBox())
+        self.exp_period_combo.addItem("Şu aý", "this_month")
+        self.exp_period_combo.addItem("Soňky 30 gün", "last_30")
+        self.exp_period_combo.addItem("Şu ýyl", "this_year")
+        self.exp_period_combo.addItem("Ähli wagt", "all")
+        self.exp_period_combo.currentIndexChanged.connect(lambda _i: self._load_expenses_tab())
+        filters.addWidget(self.exp_period_combo)
+
+        self.exp_cat_filter = style_combo(QComboBox())
+        self.exp_cat_filter.addItem("Kategoriýa: Ählisi", None)
+        self.exp_cat_filter.currentIndexChanged.connect(lambda _i: self._load_expenses_tab())
+        filters.addWidget(self.exp_cat_filter)
+
+        self.exp_curr_filter = style_combo(QComboBox())
+        self.exp_curr_filter.addItem("Walýuta: Ählisi", None)
+        self.exp_curr_filter.addItem("TMT", "TMT")
+        self.exp_curr_filter.addItem("USD", "USD")
+        self.exp_curr_filter.currentIndexChanged.connect(lambda _i: self._load_expenses_tab())
+        filters.addWidget(self.exp_curr_filter)
+
+        self.expenses_search = QLineEdit()
+        self.expenses_search.setPlaceholderText("Kategoriýa ýa-da düşündiriş boýunça gözleg...")
+        self.expenses_search.setClearButtonEnabled(True)
+        self.expenses_search.textChanged.connect(lambda _t: self._load_expenses_tab())
+        filters.addWidget(self.expenses_search, 1)
+
+        add_btn = make_icon_button("+ Täze çykdajy", "plus", "primary")
+        add_btn.clicked.connect(lambda: self._open_expense_dialog())
+        filters.addWidget(add_btn)
+
+        del_btn = make_icon_button("Poz / Storno", "trash", "danger")
+        del_btn.setToolTip("Saýlanan çykdajyny pozmak we puly kassa yzyna gaýtarmak")
+        del_btn.clicked.connect(self._delete_selected_expenses)
+        filters.addWidget(del_btn)
+        layout.addLayout(filters)
+
+        self.expenses_table = QTableWidget(0, 6)
+        self.expenses_table.setHorizontalHeaderLabels([
+            "ID", "Sene", "Kategoriýa", "Jemi", "Walýuta", "Düşündiriş",
+        ])
+        configure_table(self.expenses_table, stretch_col=5, row_height=42)
+        align_numeric_columns(self.expenses_table, (3,))
+        for col, width in ((0, 56), (1, 138), (2, 180), (3, 118), (4, 76)):
+            self.expenses_table.setColumnWidth(col, width)
+        layout.addWidget(self.expenses_table, 1)
+
+        self.exp_bulk_bar = BulkActionBar(self)
+        self.exp_bulk_bar.add_action("Saýlananlary poz / storno", self._delete_selected_expenses, "danger")
+        self.exp_bulk_bar.add_action(
+            "CSV eksport",
+            lambda: export_table_to_csv(self.expenses_table, self, selected_only=True, default_name="cykdajylar.csv"),
+        )
+        self.exp_bulk_bar.clearSelectionRequested.connect(self.expenses_table.clearSelection)
+        self.expenses_table.itemSelectionChanged.connect(self._on_expenses_selection_changed)
+        layout.addWidget(self.exp_bulk_bar)
+
+        return widget
+
+    def _on_simurg_selection_changed(self) -> None:
+        if not hasattr(self, "simurg_bulk_bar"):
+            return
+        cnt, txt = summarize_selected_rows(self.simurg_table)
+        extra = txt.split("•", 1)[1].strip() if "•" in txt else ""
+        self.simurg_bulk_bar.set_selection_count(cnt, extra_text=extra, min_show=2)
+
+    def _on_expenses_selection_changed(self) -> None:
+        if not hasattr(self, "exp_bulk_bar"):
+            return
+        cnt, txt = summarize_selected_rows(self.expenses_table)
+        extra = txt.split("•", 1)[1].strip() if "•" in txt else ""
+        self.exp_bulk_bar.set_selection_count(cnt, extra_text=extra, min_show=2)
+
+    def _collect_selected_simurg_rows(self) -> None:
+        from app.services.sales_service import SalesService
+
+        rows = sorted({idx.row() for idx in self.simurg_table.selectionModel().selectedRows()})
+        open_targets = [
+            self.simurg_rows[r]
+            for r in rows
+            if 0 <= r < len(self.simurg_rows) and self.simurg_rows[r]["remaining_debt"] > 0
+        ]
+        if not open_targets:
+            show_toast(self, "Saýlananlaryň arasynda açyk Simurg bergisi ýok.", kind="info")
+            return
+        ans = QMessageBox.question(
+            self,
+            "Köpçülikleýin Simurg tölegi",
+            f"Saýlanan {len(open_targets)} sany Simurg çekini doly tölenen hökmünde kassa kabul etmelimi?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        rate = SettingsService.get_default_exchange_rate()
+        try:
+            with SessionLocal() as session, session.begin():
+                for target in open_targets:
+                    SalesService.add_sale_payment(
+                        session=session,
+                        sale_id=int(target["sale_id"]),
+                        currency=target["currency"],
+                        amount=target["remaining_debt"],
+                        exchange_rate=rate,
+                        description="Simurg köpçülikleýin töleg",
+                    )
+            show_toast(self, f"{len(open_targets)} sany Simurg çeki kassa kabul edildi.", kind="success")
+            self.refresh_data()
+        except (ValueError, SQLAlchemyError) as err:
+            QMessageBox.warning(self, "Ýalňyşlyk", str(err))
+
+    def _load_expenses_tab(self) -> None:
+        if not hasattr(self, "expenses_table"):
+            return
+        now = datetime.now()
+        period_key = self.exp_period_combo.currentData() or "this_month"
+        date_from: datetime | None = None
+        date_to: datetime | None = None
+        if period_key == "this_month":
+            date_from = datetime(now.year, now.month, 1, 0, 0, 0)
+            date_to = now
+        elif period_key == "last_30":
+            from datetime import timedelta
+
+            date_from = now - timedelta(days=30)
+            date_to = now
+        elif period_key == "this_year":
+            date_from = datetime(now.year, 1, 1, 0, 0, 0)
+            date_to = now
+
+        cat_filter = self.exp_cat_filter.currentData()
+        curr_filter = self.exp_curr_filter.currentData()
+        query = self.expenses_search.text().strip()
+        rate = SettingsService.get_default_exchange_rate()
+
+        with SessionLocal() as session:
+            all_period_rows = FinanceService.list_expenses(session, date_from=date_from, date_to=date_to)
+            rows = FinanceService.list_expenses(
+                session,
+                date_from=date_from,
+                date_to=date_to,
+                category=cat_filter,
+                currency=curr_filter,
+                search=query,
+            )
+            profit_rep = ReportService.get_profit_report(session, date_from, date_to)
+
+        # Populate category filter preserving selection
+        existing_cats = sorted({r.category for r in all_period_rows if r.category})
+        self.exp_cat_filter.blockSignals(True)
+        cur_sel = self.exp_cat_filter.currentData()
+        self.exp_cat_filter.clear()
+        self.exp_cat_filter.addItem("Kategoriýa: Ählisi", None)
+        for c in existing_cats:
+            self.exp_cat_filter.addItem(c, c)
+        idx = self.exp_cat_filter.findData(cur_sel)
+        if idx >= 0:
+            self.exp_cat_filter.setCurrentIndex(idx)
+        self.exp_cat_filter.blockSignals(False)
+
+        self.expense_rows = rows
+        tot_usd = Decimal("0.00")
+        tot_tmt = Decimal("0.00")
+        tot_eq_tmt = Decimal("0.00")
+        by_cat_tmt: dict[str, Decimal] = {}
+
+        self.expenses_table.setRowCount(len(rows))
+        for i, exp in enumerate(rows):
+            amt = Decimal(str(exp.amount or 0)).quantize(Decimal("0.01"))
+            cur = (exp.currency or "TMT").strip().upper()
+            e_rate = Decimal(str(exp.exchange_rate or rate))
+            eq_tmt = (amt * e_rate).quantize(Decimal("0.01")) if cur == "USD" else amt
+            if cur == "USD":
+                tot_usd += amt
+            else:
+                tot_tmt += amt
+            tot_eq_tmt += eq_tmt
+            by_cat_tmt[exp.category] = by_cat_tmt.get(exp.category, Decimal("0.00")) + eq_tmt
+
+            vals = [
+                str(exp.id),
+                exp.expense_date.strftime("%d.%m.%Y %H:%M") if exp.expense_date else "—",
+                exp.category,
+                money_str(amt),
+                cur,
+                exp.description or "—",
+            ]
+            for c, val in enumerate(vals):
+                cell = QTableWidgetItem(val)
+                if c == 3:
+                    cell.setTextAlignment(NUM_ALIGN)
+                    cell.setForeground(QColor(theme.DANGER))
+                elif c in (0, 4):
+                    cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.expenses_table.setItem(i, c, cell)
+            self.expenses_table.item(i, 0).setData(Qt.ItemDataRole.UserRole, exp.id)
+
+        gross_usd = profit_rep["by_currency"]["USD"]["gross_profit"]
+        gross_tmt = profit_rep["by_currency"]["TMT"]["gross_profit"]
+        gross_eq_tmt = (gross_tmt + gross_usd * rate).quantize(Decimal("0.01"))
+        net_eq_tmt = (gross_eq_tmt - tot_eq_tmt).quantize(Decimal("0.01"))
+
+        self.exp_kpi_total.set_values(
+            f"{money_str(tot_eq_tmt)} TMT",
+            sub_text=f"${money_str(tot_usd)} USD  |  {money_str(tot_tmt)} TMT  •  {len(rows)} ýazgy",
+            value_color=theme.DANGER if tot_eq_tmt > 0 else theme.MUTED,
+        )
+        self.exp_kpi_net.set_values(
+            f"{money_str(net_eq_tmt)} TMT",
+            sub_text=f"Jemi peýda: {money_str(gross_eq_tmt)} TMT",
+            value_color=theme.PROFIT_TEXT if net_eq_tmt >= 0 else theme.DANGER,
+        )
+        if by_cat_tmt:
+            top_cat, top_val = max(by_cat_tmt.items(), key=lambda kv: kv[1])
+            share = int((top_val / tot_eq_tmt * 100).quantize(Decimal(1))) if tot_eq_tmt > 0 else 0
+            self.exp_kpi_top.set_values(
+                top_cat,
+                sub_text=f"{money_str(top_val)} TMT ({share}%)",
+            )
+            sorted_cats = sorted(by_cat_tmt.items(), key=lambda kv: kv[1], reverse=True)
+            self.exp_breakdown_bar.set_items(
+                [(k, float(v), f"{money_str(v)} TMT") for k, v in sorted_cats[:7]],
+                right_hint=f"Jemi: {money_str(tot_eq_tmt)} TMT",
+                empty_text="Bu döwürde çykdajy ýok",
+            )
+        else:
+            self.exp_kpi_top.set_values("—", sub_text="Bu döwürde çykdajy ýok")
+            self.exp_breakdown_bar.set_items([], empty_text="Bu döwürde çykdajy ýok")
+
+    def _open_expense_dialog(self, preset_category: str = "") -> None:
+        init_amt = None
+        init_curr = ""
+        if preset_category:
+            with SessionLocal() as session:
+                recent = FinanceService.list_expenses(session, category=preset_category)
+                if recent:
+                    init_amt = Decimal(str(recent[0].amount))
+                    init_curr = recent[0].currency
+        dlg = ExpenseDialog(
+            self,
+            initial_category=preset_category,
+            initial_amount=init_amt,
+            initial_currency=init_curr,
+        )
+        if dlg.exec():
+            self.refresh_data()
+
+    def _delete_selected_expenses(self) -> None:
+        rows = sorted({idx.row() for idx in self.expenses_table.selectionModel().selectedRows()})
+        if not rows:
+            cur = self.expenses_table.currentRow()
+            if cur >= 0:
+                rows = [cur]
+        if not rows:
+            show_toast(self, "Pozmak üçin çykdajy setirini saýlaň.", kind="info")
+            return
+        ids = []
+        for r in rows:
+            it = self.expenses_table.item(r, 0)
+            if it is not None and it.data(Qt.ItemDataRole.UserRole) is not None:
+                ids.append(int(it.data(Qt.ItemDataRole.UserRole)))
+        if not ids:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Çykdajyny pozmak / storno",
+            f"Saýlanan {len(ids)} sany çykdajy ýazgysyny pozup, puly kassa yzyna gaýtarmalymy?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            with SessionLocal() as session, session.begin():
+                for eid in ids:
+                    FinanceService.delete_expense_with_refund(session, eid)
+            show_toast(self, f"{len(ids)} sany çykdajy storno edildi we pul kassa gaýtaryldy.", kind="success")
+            self.refresh_data()
+        except (ValueError, SQLAlchemyError) as err:
+            QMessageBox.warning(self, "Ýalňyşlyk", str(err))
+
     def _open_adjustment_dialog(self) -> None:
         dlg = CashAdjustmentDialog(parent=self)
         if dlg.exec():
             self.refresh_data()
-
-    def _open_shift_and_cash_dialog(self) -> None:
-        dlg = ShiftAndCashDialog(parent=self)
-        dlg.exec()
-        self.refresh_data()
 
     def _collect_all_ready_simurg(self) -> None:
         rdy = self.simurg_summary.get("ready_amount", {"USD": Decimal("0.00"), "TMT": Decimal("0.00")})

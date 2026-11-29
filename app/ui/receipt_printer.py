@@ -1,5 +1,4 @@
 """Генерация и экспорт в PDF кассовых чеков продаж и Z-отчётов закрытия смены."""
-from datetime import datetime
 from decimal import Decimal
 from html import escape
 from pathlib import Path
@@ -151,86 +150,4 @@ def export_sale_receipt_pdf(sale_id: int, parent: QWidget | None = None) -> bool
     except Exception as err:  # noqa: BLE001
         if parent:
             QMessageBox.critical(parent, "Çap ýalňyşlygy", f"PDF ýatda saklap bolmady:\n{err}")
-        return False
-
-
-def export_shift_report_pdf(report_data: dict, parent: QWidget | None = None) -> bool:
-    """Сохраняет Z-отчёт закрытия смены и сверки кассы в PDF."""
-    cfg = SettingsService.get_all()
-    store_name = escape(cfg.get("store_name") or "MobileStore")
-    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-
-    default_file = str(Path.home() / f"shift_z_report_{datetime.now():%Y%m%d_%H%M}.pdf")
-    file_path, _ = QFileDialog.getSaveFileName(
-        parent,
-        "Smena Z-hasabatyny PDF-de ýatda sakla",
-        default_file,
-        "PDF Files (*.pdf)",
-    )
-    if not file_path:
-        return False
-
-    html = f"""
-    <html>
-    <head><meta charset="utf-8"></head>
-    <body style="font-family:sans-serif;font-size:10pt;color:#1D2939;">
-        <h2 style="margin-bottom:2px;color:#1B2A41;">{store_name} — Smenany ýapmak Z-Hasabaty</h2>
-        <p style="color:#667085;margin-top:0;">Taýýarlanan wagty: {now_str}</p>
-        <table width="100%" cellspacing="0" cellpadding="6" style="border-collapse:collapse;margin-top:12px;">
-            <thead>
-                <tr style="background:#F2F4F7;">
-                    <th style="border:1px solid #D0D5DD;text-align:left;">Smena görkezijisi</th>
-                    <th style="border:1px solid #D0D5DD;text-align:right;">Kassa USD ($)</th>
-                    <th style="border:1px solid #D0D5DD;text-align:right;">Kassa TMT (m.)</th>
-                </tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td style="border:1px solid #E8EBF0;">Smena boýunça nagt girdeji (+)</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">+${money_str(report_data['usd_income'])}</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">+{money_str(report_data['tmt_income'])} m.</td>
-                </tr>
-                <tr>
-                    <td style="border:1px solid #E8EBF0;">Smena boýunça çykdajy / tölegler (−)</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">−${money_str(report_data['usd_expense'])}</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">−{money_str(report_data['tmt_expense'])} m.</td>
-                </tr>
-                <tr style="font-weight:bold;background:#FAFBFC;">
-                    <td style="border:1px solid #E8EBF0;">Programmadaky hasaplanan galyndy</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">${money_str(report_data['usd_expected'])}</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">{money_str(report_data['tmt_expected'])} m.</td>
-                </tr>
-                <tr style="font-weight:bold;">
-                    <td style="border:1px solid #E8EBF0;">Kassada hakyky sanalan</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">${money_str(report_data['usd_actual'])}</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">{money_str(report_data['tmt_actual'])} m.</td>
-                </tr>
-                <tr style="font-weight:bold;">
-                    <td style="border:1px solid #E8EBF0;">Tapawut (Hakyky − Hasaplanan)</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">${money_str(report_data['usd_diff'])}</td>
-                    <td style="border:1px solid #E8EBF0;text-align:right;">{money_str(report_data['tmt_diff'])} m.</td>
-                </tr>
-            </tbody>
-        </table>
-        <p style="margin-top:14px;"><b>Smena satyşlary:</b> {report_data['receipts_count']} çek &nbsp;|&nbsp;
-        <b>Smena jemi peýdasy:</b> ${money_str(report_data['profit_usd'])} USD / {money_str(report_data['profit_tmt'])} TMT</p>
-    </body>
-    </html>
-    """
-
-    try:
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
-        printer.setOutputFileName(file_path)
-        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-        doc = QTextDocument()
-        doc.setHtml(html)
-        doc.print_(printer)
-
-        if parent:
-            show_toast(parent, f"PDF ýatda saklandy: {file_path}", kind="success", duration_ms=4000)
-        return True
-    except Exception as err:  # noqa: BLE001
-        if parent:
-            QMessageBox.critical(parent, "Ýalňyşlyk", f"Z-hasabaty ýatda saklap bolmady:\n{err}")
         return False

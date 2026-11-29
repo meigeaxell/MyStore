@@ -28,9 +28,15 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.database.engine import SessionLocal
 from app.repositories.product_repository import (
+    bulk_set_products_active,
+    bulk_update_products_category,
+    bulk_update_products_cost,
+    bulk_update_products_min_stock,
     deactivate_product,
     delete_stock_item,
     get_product_with_devices,
+    is_system_category_code,
+    list_categories,
     list_distinct_phone_models,
     list_products_inventory,
     register_standalone_phone,
@@ -1328,7 +1334,7 @@ class StockPage(QWidget):
         self.tree.setUniformRowHeights(False)
         self.tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.setAllColumnsShowFocus(True)
         self.tree.setExpandsOnDoubleClick(False)
         self.tree.setIndentation(22)
@@ -1340,12 +1346,33 @@ class StockPage(QWidget):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
             self.tree.setColumnWidth(col, width)
 
+        from app.ui.table_system import (
+            BulkActionBar,
+            attach_table_enhancements,
+            export_table_to_csv,
+        )
+
+        attach_table_enhancements(self.tree, title="Harytlar we sklad", allow_multi_select=True)
+
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
         for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             sc = QShortcut(QKeySequence(key), self.tree)
             sc.setContext(Qt.ShortcutContext.WidgetShortcut)
             sc.activated.connect(self._on_item_activated)
         layout.addWidget(self.tree, 1)
+
+        self.bulk_bar = BulkActionBar(self)
+        self.bulk_bar.add_action("Kategoriýany üýtget", self._bulk_change_category)
+        self.bulk_bar.add_action("Iň az galyndy", self._bulk_change_min_stock)
+        self.bulk_bar.add_action("Öz bahasy", self._bulk_change_cost)
+        self.bulk_bar.add_action("Arhiw / Öçür", self._bulk_deactivate_selected, "danger")
+        self.bulk_bar.add_action(
+            "CSV eksport",
+            lambda: export_table_to_csv(self.tree, self, selected_only=True, default_name="sklad_selected.csv"),
+        )
+        self.bulk_bar.clearSelectionRequested.connect(self.tree.clearSelection)
+        layout.addWidget(self.bulk_bar)
 
         # Sanawyň aşagyndaky amallar paneli
         actions_bar = QHBoxLayout()
@@ -2024,3 +2051,123 @@ class StockPage(QWidget):
 
     def _on_item_activated(self) -> None:
         self._activate_tree_item(self.tree.currentItem())
+
+    # ── Групповое управление товарами (BulkActionBar) ──────────────────
+
+    def _selected_product_ids(self) -> list[int]:
+        ids: list[int] = []
+        seen: set[int] = set()
+        for it in self.tree.selectedItems():
+            if it.data(0, ROLE_ITEM_TYPE) != "product":
+                continue
+            pid = it.data(0, ROLE_PRODUCT_ID)
+            if pid is not None and int(pid) not in seen:
+                seen.add(int(pid))
+                ids.append(int(pid))
+        return ids
+
+    def _on_tree_selection_changed(self) -> None:
+        if not hasattr(self, "bulk_bar"):
+            return
+        ids = self._selected_product_ids()
+        self.bulk_bar.set_selection_count(len(ids), min_show=2)
+
+    def _bulk_change_category(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        ids = self._selected_product_ids()
+        if not ids:
+            return
+        cats = [c for c in list_categories(active_only=True) if not is_system_category_code(c.code)]
+        if not cats:
+            show_toast(self, "Elýeterli kategoriýa ýok.", kind="info")
+            return
+        labels = [c.name for c in cats]
+        chosen, ok = QInputDialog.getItem(
+            self,
+            "Kategoriýany köpçülikleýin üýtgetmek",
+            f"Saýlanan {len(ids)} harydy haýsy kategoriýa geçirmeli?",
+            labels,
+            0,
+            False,
+        )
+        if not ok:
+            return
+        target_cat = cats[labels.index(chosen)]
+        try:
+            updated = bulk_update_products_category(ids, target_cat.id)
+            show_toast(self, f"{updated} haryt «{target_cat.name}» kategoriýasyna geçirildi.", kind="success")
+            self._load_data()
+        except (ValueError, SQLAlchemyError) as err:
+            QMessageBox.warning(self, "Ýalňyşlyk", str(err))
+
+    def _bulk_change_min_stock(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        ids = self._selected_product_ids()
+        if not ids:
+            return
+        val, ok = QInputDialog.getInt(
+            self,
+            "Iň az galyndyny köpçülikleýin üýtgetmek",
+            f"Saýlanan {len(ids)} ştuk haryt üçin täze iň az galyndy çägi (sany):",
+            2,
+            0,
+            100000,
+        )
+        if not ok:
+            return
+        updated = bulk_update_products_min_stock(ids, val)
+        show_toast(self, f"{updated} harydyň iň az galyndysy {val} edildi.", kind="success")
+        self._load_data()
+
+    def _bulk_change_cost(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        ids = self._selected_product_ids()
+        if not ids:
+            return
+        curr, ok1 = QInputDialog.getItem(
+            self, "Öz bahasyny üýtgetmek", "Walýutany saýlaň:", ["USD", "TMT"], 0, False
+        )
+        if not ok1:
+            return
+        val, ok2 = QInputDialog.getDouble(
+            self,
+            "Öz bahasyny köpçülikleýin üýtgetmek",
+            f"Saýlanan {len(ids)} ştuk haryt üçin täze öz bahasy ({curr}):",
+            0.0,
+            0.0,
+            100_000_000.0,
+            2,
+        )
+        if not ok2:
+            return
+        try:
+            updated = bulk_update_products_cost(ids, Decimal(f"{val:.2f}"), curr)
+            show_toast(self, f"{updated} harydyň öz bahasy {val:,.2f} {curr} edildi.", kind="success")
+            self._load_data()
+        except (ValueError, SQLAlchemyError) as err:
+            QMessageBox.warning(self, "Ýalňyşlyk", str(err))
+
+    def _bulk_deactivate_selected(self) -> None:
+        ids = self._selected_product_ids()
+        if not ids:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Köpçülikleýin arhiwlemek",
+            f"Saýlanan {len(ids)} harydyň arasyndan galyndysy 0 bolanlary arhiwe geçirmelimi?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        changed = bulk_set_products_active(ids, False)
+        show_toast(
+            self,
+            f"{changed} haryt arhiwe geçirildi (galyndysy bar harytlar saklandy).",
+            kind="info",
+            duration_ms=3600,
+        )
+        self._load_data()

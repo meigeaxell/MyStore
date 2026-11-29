@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -560,6 +561,8 @@ class SalesPage(QWidget):
                 key = event.key()
                 if key == Qt.Key.Key_Escape:
                     self._hide_live_search_popup()
+                    self.search_input.clear()
+                    self.search_input.clearFocus()
                     return True
                 if self.live_search_popup.isVisible():
                     if key == Qt.Key.Key_Down:
@@ -672,11 +675,19 @@ class SalesPage(QWidget):
         self.live_search_popup.itemClicked.connect(self._on_live_search_item_clicked)
         self.live_search_popup.hide()
 
+        self.service_pick_btn = make_icon_button("Serwis ▾", "bolt", "secondary")
+        self.service_pick_btn.setMinimumHeight(40)
+        self.service_pick_btn.setToolTip(
+            "Galyndysyz serwis hyzmatyny çeke goşmak (hyzmatlar Sazlamalar bölüminde döredilýär)"
+        )
+        self.service_pick_btn.clicked.connect(self._show_services_menu)
+
         search_btn = make_button("Skladdan tap / Saýla (F2)…", "primary")
         search_btn.setMinimumHeight(40)
         search_btn.clicked.connect(self._add_product_by_search)
 
         search_row.addWidget(self.search_input, 1)
+        search_row.addWidget(self.service_pick_btn)
         search_row.addWidget(search_btn)
         left.addLayout(search_row)
 
@@ -1318,24 +1329,38 @@ class SalesPage(QWidget):
                 p = hit.product
                 if getattr(p, "is_phone_unit", False):
                     continue
-                cat_label = hit.category_name or "—"
+                is_srv = bool(getattr(p, "is_service", False))
+                cat_label = "Serwis" if is_srv else (hit.category_name or "—")
                 bm = " / ".join(filter(None, [p.brand, p.model])) or "—"
-                u_cost, c_curr, _r = SalesService._resolve_item_cost_basis(
-                    session=session,
-                    product_id=p.id,
-                    stock_item=latest_stock_by_prod.get(p.id),
-                    fallback_currency=fallback_curr,
-                    fallback_rate=fallback_rate,
-                )
-                cost_str = f"Öz bahasy: {money_str(u_cost)} {c_curr}" if u_cost > 0 else ""
-                sub_txt = f"{bm}  •  {p.specification}" if p.specification else bm
+                if is_srv:
+                    srv_price = SettingsService.get_service_default_price(p.id, session=session)
+                    cost_str = (
+                        f"Baha: {money_str(srv_price[0])} {srv_price[1]}"
+                        if srv_price and srv_price[0] > 0
+                        else "Serwis hyzmaty"
+                    )
+                    sub_txt = p.specification or "Galyndysyz hyzmat"
+                    badge_txt = "Serwis"
+                    badge_tone = "blue"
+                else:
+                    u_cost, c_curr, _r = SalesService._resolve_item_cost_basis(
+                        session=session,
+                        product_id=p.id,
+                        stock_item=latest_stock_by_prod.get(p.id),
+                        fallback_currency=fallback_curr,
+                        fallback_rate=fallback_rate,
+                    )
+                    cost_str = f"Öz bahasy: {money_str(u_cost)} {c_curr}" if u_cost > 0 else ""
+                    sub_txt = f"{bm}  •  {p.specification}" if p.specification else bm
+                    badge_txt = f"Bar: {p.stock_quantity}"
+                    badge_tone = "green"
                 self.live_search_popup.add_result_card(
                     title=p.name,
                     category=cat_label,
                     subtitle=sub_txt,
                     cost_text=cost_str,
-                    badge_text=f"Bar: {p.stock_quantity}",
-                    badge_tone="green",
+                    badge_text=badge_txt,
+                    badge_tone=badge_tone,
                     icon_kind="product",
                     payload={"product_id": p.id, "imei": None},
                 )
@@ -1370,7 +1395,12 @@ class SalesPage(QWidget):
             return
         with SessionLocal() as session:
             prod = session.get(Product, int(pid))
-            if not prod or not prod.is_active or prod.stock_quantity <= 0:
+            is_srv = bool(prod is not None and getattr(prod, "is_service", False))
+            if not prod or not prod.is_active or (not is_srv and prod.stock_quantity <= 0):
+                return
+            if is_srv:
+                self._append_to_cart(prod)
+                self.search_input.clear()
                 return
             if imei:
                 self._append_to_cart(prod, imei)
@@ -1619,21 +1649,49 @@ class SalesPage(QWidget):
             "currency": receipt_curr,
         }
 
+    def _show_services_menu(self) -> None:
+        from app.repositories.product_repository import list_services
+
+        services = list_services(include_inactive=False)
+        menu = QMenu(self)
+        if not services:
+            empty_act = menu.addAction("Serwis hyzmaty ýok — Sazlamalardan goşuň")
+            empty_act.setEnabled(False)
+        else:
+            for srv in services:
+                p_txt = (
+                    f" — {money_str(srv['default_price'])} {srv['price_currency']}"
+                    if srv["default_price"] > 0
+                    else ""
+                )
+                act = menu.addAction(f"{srv['name']}{p_txt}")
+                act.triggered.connect(lambda _=False, sid=srv["id"]: self._add_service_to_cart(sid))
+        menu.exec(self.service_pick_btn.mapToGlobal(self.service_pick_btn.rect().bottomLeft()))
+
+    def _add_service_to_cart(self, service_id: int) -> None:
+        with SessionLocal() as session:
+            prod = session.get(Product, int(service_id))
+            if prod is None or not prod.is_active:
+                return
+            self._append_to_cart(prod)
+
     def _append_to_cart(self, product: Product, imei: str | None = None) -> None:
+        is_srv = bool(getattr(product, "is_service", False))
         if imei:
             for it in self.cart_items:
                 if it.get("imei") == imei:
                     QMessageBox.warning(self, "Eýýäm çekde", f"IMEI {imei} enjam eýýäm çeke goşuldy.")
                     return
 
-        current_in_cart = self._get_cart_product_quantity(product.id)
-        if current_in_cart + 1 > product.stock_quantity:
-            QMessageBox.warning(
-                self,
-                "Skladda ýeterlik däl",
-                f"Skladda «{product.name}» harydy ýeterlik däl (elýeterli: {product.stock_quantity}).",
-            )
-            return
+        if not is_srv:
+            current_in_cart = self._get_cart_product_quantity(product.id)
+            if current_in_cart + 1 > product.stock_quantity:
+                QMessageBox.warning(
+                    self,
+                    "Skladda ýeterlik däl",
+                    f"Skladda «{product.name}» harydy ýeterlik däl (elýeterli: {product.stock_quantity}).",
+                )
+                return
 
         if not imei:
             for idx, it in enumerate(self.cart_items):
@@ -1646,6 +1704,7 @@ class SalesPage(QWidget):
         cur = self.currency_combo.currentText()
         rate = Decimal(f"{self.rate_spin.value():.4f}")
 
+        default_unit_price = Decimal("0.00")
         with SessionLocal() as session:
             st_item = None
             if imei:
@@ -1662,18 +1721,23 @@ class SalesPage(QWidget):
                 fallback_currency=cur,
                 fallback_rate=rate,
             )
+            if is_srv:
+                srv_p = SettingsService.get_service_default_price(product.id, session=session)
+                if srv_p is not None and srv_p[0] > 0:
+                    default_unit_price = _convert_currency(srv_p[0], srv_p[1], cur, rate)
             cat_obj = session.get(Category, product.category_id)
             cat_name = cat_obj.name if cat_obj else ""
 
         self.cart_items.append({
             "product_id": product.id,
             "name": product.name,
-            "category": cat_name,
-            "brand": (product.brand or "").strip(),
+            "category": "Serwis" if is_srv else cat_name,
+            "brand": "" if is_srv else (product.brand or "").strip(),
             "model": (product.model or "").strip(),
             "imei": imei,
+            "is_service": is_srv,
             "quantity": 1,
-            "unit_price": Decimal("0.00"),
+            "unit_price": default_unit_price,
             "unit_cost": unit_cost,
             "cost_currency": cost_curr,
             "cost_exchange_rate": cost_rate,
@@ -1774,7 +1838,7 @@ class SalesPage(QWidget):
             c_imei.setFlags(read_only_flags)
             c_imei.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
-            c_qty = QTableWidgetItem(str(qty))
+            c_qty = QTableWidgetItem("—" if item["imei"] else str(qty))
             c_qty.setFlags(read_only_flags if item["imei"] else editable_flags)
             c_qty.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -1850,17 +1914,20 @@ class SalesPage(QWidget):
                 new_qty = int(raw_text)
                 if new_qty <= 0:
                     raise ValueError
-                other_qty = self._get_cart_product_quantity(item["product_id"], exclude_row=row)
-                with SessionLocal() as session:
-                    prod = session.get(Product, item["product_id"])
-                    max_allowed = max(1, (prod.stock_quantity if prod else 1) - other_qty)
-                if new_qty > max_allowed:
-                    QMessageBox.warning(
-                        self,
-                        "Skladda ýeterlik däl",
-                        f"Skladda iň köp {max_allowed} sany elýeterli.",
-                    )
-                    new_qty = max_allowed
+                if not item.get("is_service"):
+                    other_qty = self._get_cart_product_quantity(item["product_id"], exclude_row=row)
+                    with SessionLocal() as session:
+                        prod = session.get(Product, item["product_id"])
+                        is_srv = bool(prod is not None and getattr(prod, "is_service", False))
+                        if not is_srv:
+                            max_allowed = max(1, (prod.stock_quantity if prod else 1) - other_qty)
+                            if new_qty > max_allowed:
+                                QMessageBox.warning(
+                                    self,
+                                    "Skladda ýeterlik däl",
+                                    f"Skladda iň köp {max_allowed} sany elýeterli.",
+                                )
+                                new_qty = max_allowed
                 item["quantity"] = new_qty
             except ValueError:
                 QMessageBox.warning(self, "Nädogry mukdar", "Sany 0-dan uly bitin san bolmaly.")

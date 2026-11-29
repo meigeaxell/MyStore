@@ -458,6 +458,11 @@ def configure_table(
         lambda pos, _ref=tbl_ref: _show_header_column_menu(_ref(), pos) if _is_qt_alive(_ref()) else None
     )
 
+    # Единая система таблиц: кнопка Doly ekran (F11), Ctrl+C, CSV и контекстное меню
+    from app.ui.table_system import attach_table_enhancements
+
+    attach_table_enhancements(table)
+
 
 def _show_header_column_menu(table: QTableWidget, pos) -> None:
     """Контекстное меню заголовка таблицы для включения/скрытия колонок и автоподбора ширины."""

@@ -228,7 +228,7 @@ def test_ui_dialogs_default_buttons_and_decimal_dot(v12_db, monkeypatch):
     assert "," not in sp.text()
 
     from app.ui.category_dialog import CategoryDialog
-    from app.ui.finance_page import ExpenseDialog, ShiftAndCashDialog
+    from app.ui.finance_page import ExpenseDialog
     from app.ui.product_dialog import ProductDialog
     from app.ui.purchase_page import RefundDialog
     from app.ui.sales_page import HeldCartsDialog
@@ -250,5 +250,4 @@ def test_ui_dialogs_default_buttons_and_decimal_dot(v12_db, monkeypatch):
     _assert_single_primary_default(ExpenseDialog(), "Çykdajyny ýatda sakla")
     _assert_single_primary_default(HeldCartsDialog(), "Çeki kassa gaýtar")
     _assert_single_primary_default(RefundDialog("TMT"), "Gaýtarmany hasaba al")
-    _assert_single_primary_default(ShiftAndCashDialog(), "Z-hasabaty PDF")
     assert app is not None

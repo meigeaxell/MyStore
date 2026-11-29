@@ -1539,6 +1539,8 @@ class PurchasePage(QWidget):
                 key = event.key()
                 if key == Qt.Key.Key_Escape:
                     self._hide_live_search_popup()
+                    self.search_input.clear()
+                    self.search_input.clearFocus()
                     return True
                 if self.live_search_popup.isVisible():
                     if key == Qt.Key.Key_Down:
@@ -1770,6 +1772,7 @@ class PurchasePage(QWidget):
                 in_stock_only=False,
                 limit=28,
                 enable_fuzzy=True,
+                include_services=False,
             )
             for hit in search_res.hits:
                 p = hit.product
@@ -1871,7 +1874,9 @@ class PurchasePage(QWidget):
         with SessionLocal() as session:
             from app.services.search_engine import search_products
 
-            res = search_products(session, raw, in_stock_only=False, limit=10, enable_fuzzy=True)
+            res = search_products(
+                session, raw, in_stock_only=False, limit=10, enable_fuzzy=True, include_services=False
+            )
             hits = [h for h in res.hits if not getattr(h.product, "is_phone_unit", False)]
             if len(hits) == 1:
                 self._append_product_by_id(hits[0].product.id, focus_cell=True)
@@ -2120,7 +2125,7 @@ class PurchasePage(QWidget):
                 self.items_table.setItem(row, self.COL_IMEI, c_imei)
 
                 # Col 2: Quantity (editable if not phone/IMEI-locked)
-                c_qty = QTableWidgetItem(str(qty))
+                c_qty = QTableWidgetItem("—" if (is_pending_phone or has_imeis) else str(qty))
                 c_qty.setTextAlignment(NUM_ALIGN)
                 if is_pending_phone or has_imeis:
                     c_qty.setFlags(c_qty.flags() & ~Qt.ItemFlag.ItemIsEditable)

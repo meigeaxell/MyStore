@@ -378,6 +378,7 @@ def search_products(
     in_stock_only: bool = False,
     limit: int = 50,
     enable_fuzzy: bool = True,
+    include_services: bool = True,
 ) -> SearchResult:
     """Единый быстрый поиск товаров: FTS5 + синонимы + раскладка + digit-safe RapidFuzz."""
     raw = (query or "").strip()
@@ -440,10 +441,13 @@ def search_products(
             if pair is None:
                 continue
             prod, cat_name = pair
-            if in_stock_only and int(prod.stock_quantity or 0) <= 0:
+            is_srv = bool(getattr(prod, "is_service", False))
+            if is_srv and not include_services:
+                continue
+            if in_stock_only and not is_srv and int(prod.stock_quantity or 0) <= 0:
                 out_of_stock_ids.add(prod.id)
                 continue
-            stock_bonus = 20.0 if int(prod.stock_quantity or 0) > 0 else 0.0
+            stock_bonus = 20.0 if (is_srv or int(prod.stock_quantity or 0) > 0) else 0.0
             score = max(10.0, 100.0 - rank_idx * 0.4) + stock_bonus
             hits.append(SearchHit(product=prod, category_name=cat_name, score=score, matched_by="fts"))
 
@@ -497,11 +501,14 @@ def search_products(
                     if avg_score < 76.0:
                         continue
 
-                if in_stock_only and int(prod.stock_quantity or 0) <= 0:
+                is_srv = bool(getattr(prod, "is_service", False))
+                if is_srv and not include_services:
+                    continue
+                if in_stock_only and not is_srv and int(prod.stock_quantity or 0) <= 0:
                     out_of_stock_ids.add(prod.id)
                     continue
 
-                stock_bonus = 15.0 if int(prod.stock_quantity or 0) > 0 else 0.0
+                stock_bonus = 15.0 if (is_srv or int(prod.stock_quantity or 0) > 0) else 0.0
                 fuzzy_scored.append(
                     SearchHit(
                         product=prod,
@@ -516,7 +523,7 @@ def search_products(
 
     hits.sort(
         key=lambda h: (
-            0 if int(h.product.stock_quantity or 0) > 0 else 1,
+            0 if (bool(getattr(h.product, "is_service", False)) or int(h.product.stock_quantity or 0) > 0) else 1,
             -h.score,
             h.product.name.lower(),
         )

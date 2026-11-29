@@ -311,6 +311,182 @@ class SettingsService:
         })
 
     @staticmethod
+    def get_split_dashboard_profit() -> bool:
+        """Показывать ли разбивку прибыли (IMEI / Ştuk) прямо на KPI-карточке главной панели."""
+        return SettingsService.get("dashboard_split_profit", "1").strip().lower() in ("1", "true", "yes")
+
+    @staticmethod
+    def set_split_dashboard_profit(enabled: bool) -> None:
+        SettingsService.set_many({"dashboard_split_profit": "1" if enabled else "0"})
+
+    @staticmethod
+    def get_monthly_goals() -> list[dict]:
+        """Возвращает настраиваемый список месячных целей (Aýlyk meýilnama).
+
+        Формат элемента:
+        {
+            "id": str,
+            "label": str,
+            "metric": "sales" | "profit",
+            "segment": "all" | "piece" | "imei" | "new_phone" | "used_phone" | "simurg" | "service",
+            "target": str (Decimal string),
+            "currency": "TMT" | "USD",
+            "enabled": bool,
+        }
+        """
+        raw = SettingsService.get("dashboard_monthly_goals", "")
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    valid_metrics = {"sales", "profit"}
+                    valid_segments = {"all", "piece", "imei", "new_phone", "used_phone", "simurg", "service"}
+                    clean: list[dict] = []
+                    for idx, item in enumerate(parsed):
+                        if not isinstance(item, dict):
+                            continue
+                        metric = str(item.get("metric", "sales")).strip().lower()
+                        if metric not in valid_metrics:
+                            metric = "sales"
+                        segment = str(item.get("segment", "all")).strip().lower()
+                        if segment not in valid_segments:
+                            segment = "all"
+                        curr = str(item.get("currency", "TMT")).strip().upper()
+                        if curr not in ("TMT", "USD"):
+                            curr = "TMT"
+                        try:
+                            tgt = Decimal(str(item.get("target", "0")).replace(",", "."))
+                        except (InvalidOperation, ValueError):
+                            tgt = Decimal("0.00")
+                        if tgt < Decimal(0):
+                            tgt = Decimal("0.00")
+                        clean.append({
+                            "id": str(item.get("id") or f"goal_{idx + 1}"),
+                            "label": str(item.get("label") or "").strip(),
+                            "metric": metric,
+                            "segment": segment,
+                            "target": f"{tgt:.2f}",
+                            "currency": curr,
+                            "enabled": bool(item.get("enabled", True)),
+                        })
+                    return clean
+            except ValueError:
+                pass
+
+        # Автомиграция из устаревшего одиночного поля monthly_sales_plan_tmt
+        legacy_raw = (SettingsService.get("monthly_sales_plan_tmt", "") or "").strip()
+        if legacy_raw:
+            try:
+                val = Decimal(legacy_raw.replace(",", "."))
+                if val > Decimal(0):
+                    return [{
+                        "id": "goal_legacy_sales",
+                        "label": "Umumy satyş",
+                        "metric": "sales",
+                        "segment": "all",
+                        "target": f"{val:.2f}",
+                        "currency": "TMT",
+                        "enabled": True,
+                    }]
+            except (InvalidOperation, ValueError):
+                pass
+        return []
+
+    @staticmethod
+    def set_monthly_goals(goals: list[dict]) -> None:
+        clean: list[dict] = []
+        legacy_sales_tmt = ""
+        for idx, g in enumerate(goals):
+            if not isinstance(g, dict):
+                continue
+            metric = str(g.get("metric", "sales")).strip().lower()
+            if metric not in ("sales", "profit"):
+                metric = "sales"
+            segment = str(g.get("segment", "all")).strip().lower()
+            if segment not in ("all", "piece", "imei", "new_phone", "used_phone", "simurg", "service"):
+                segment = "all"
+            curr = str(g.get("currency", "TMT")).strip().upper()
+            if curr not in ("TMT", "USD"):
+                curr = "TMT"
+            try:
+                tgt = Decimal(str(g.get("target", "0")).replace(",", "."))
+            except (InvalidOperation, ValueError):
+                tgt = Decimal("0.00")
+            if tgt < Decimal(0):
+                tgt = Decimal("0.00")
+            enabled = bool(g.get("enabled", True))
+            entry = {
+                "id": str(g.get("id") or f"goal_{idx + 1}"),
+                "label": str(g.get("label") or "").strip(),
+                "metric": metric,
+                "segment": segment,
+                "target": f"{tgt:.2f}",
+                "currency": curr,
+                "enabled": enabled,
+            }
+            clean.append(entry)
+            if not legacy_sales_tmt and enabled and metric == "sales" and segment == "all" and curr == "TMT" and tgt > 0:
+                legacy_sales_tmt = f"{tgt:.2f}"
+        SettingsService.set_many({
+            "dashboard_monthly_goals": json.dumps(clean, ensure_ascii=False),
+            "monthly_sales_plan_tmt": legacy_sales_tmt,
+        })
+
+    @staticmethod
+    def get_service_default_price(product_id: int, session=None) -> tuple[Decimal, str] | None:
+        """Возвращает базовую цену продажи для услуги (Servis)."""
+        if session is not None:
+            row = session.scalar(select(Setting).where(Setting.key == "service_default_prices"))
+            raw = row.value if row and row.value else "{}"
+        else:
+            raw = SettingsService.get("service_default_prices", "{}")
+        try:
+            data = json.loads(raw) if raw else {}
+            entry = data.get(str(product_id))
+            if isinstance(entry, dict) and "unit_price" in entry:
+                price = Decimal(str(entry["unit_price"]))
+                curr = str(entry.get("currency", "TMT")).strip().upper()
+                if price >= Decimal(0) and curr in ("USD", "TMT"):
+                    return price, curr
+        except (ValueError, InvalidOperation):
+            pass
+        return None
+
+    @staticmethod
+    def set_service_default_price(
+        product_id: int,
+        unit_price: Decimal | float | str,
+        currency: str = "TMT",
+        session=None,
+    ) -> None:
+        if session is not None:
+            row = session.scalar(select(Setting).where(Setting.key == "service_default_prices"))
+            raw = row.value if row and row.value else "{}"
+        else:
+            row = None
+            raw = SettingsService.get("service_default_prices", "{}")
+        try:
+            data = json.loads(raw) if raw else {}
+            if not isinstance(data, dict):
+                data = {}
+        except ValueError:
+            data = {}
+        price_dec = Decimal(str(unit_price))
+        data[str(product_id)] = {
+            "unit_price": f"{price_dec:.2f}",
+            "currency": (currency or "TMT").strip().upper(),
+        }
+        serialized = json.dumps(data, ensure_ascii=False)
+        if session is not None:
+            if row is not None:
+                row.value = serialized
+            else:
+                session.add(Setting(key="service_default_prices", value=serialized))
+            session.flush()
+        else:
+            SettingsService.set_many({"service_default_prices": serialized})
+
+    @staticmethod
     def get_product_remember_fields() -> dict[str, bool]:
         """Возвращает карту полей, которые автоматически запоминаются при добавлении товара."""
         defaults = {

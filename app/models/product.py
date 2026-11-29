@@ -72,3 +72,10 @@ class Product(Base):
         server_default="0",
         nullable=False,
     )
+
+    is_service: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="0",
+        nullable=False,
+    )

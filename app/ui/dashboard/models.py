@@ -121,12 +121,28 @@ class PlanProgress:
     is_on_track: bool
 
 
+@dataclass(frozen=True)
+class GoalProgress:
+    goal_id: str
+    label: str
+    metric: str      # "sales" | "profit"
+    segment: str     # "all" | "piece" | "imei" | "new_phone" | "used_phone" | "simurg" | "service"
+    currency: str    # "TMT" | "USD"
+    target: Decimal
+    fact: Decimal
+    expected: Decimal
+    progress_pct: int
+    expected_pct: int
+    behind: Decimal
+    is_on_track: bool
+
+
 @dataclass
 class DashboardData:
     scale: TimeScale
     exchange_rate: Decimal
     buckets: list[Bucket]
-    kpi: dict[str, KpiValue]  # "sales", "profit", "purchases", "cash"
+    kpi: dict[str, KpiValue]  # "sales", "profit", "purchases", "expenses", "cash"
     top_products_by_filter: dict[str, list[TopRow]]
     top_brands_by_filter: dict[str, list[TopRow]]
     period_profit_by_filter: dict[str, Decimal]
@@ -146,3 +162,5 @@ class DashboardData:
     used_phones: int
     accessories: int
     generated_at: datetime
+    goals: list[GoalProgress] = field(default_factory=list)
+    profit_by_filter: dict[str, Money] = field(default_factory=dict)

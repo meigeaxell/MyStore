@@ -15,7 +15,9 @@ from app.services.settings_service import SettingsService
 
 SYSTEM_PHONE_NEW_CODE = "PHONE_NEW"
 SYSTEM_PHONE_USED_CODE = "PHONE_USED"
+SYSTEM_SERVICE_CODE = "SERVICE"
 SYSTEM_PHONE_CATEGORY_CODES = frozenset({SYSTEM_PHONE_NEW_CODE, SYSTEM_PHONE_USED_CODE})
+SYSTEM_CATEGORY_CODES = frozenset({SYSTEM_PHONE_NEW_CODE, SYSTEM_PHONE_USED_CODE, SYSTEM_SERVICE_CODE})
 
 SYSTEM_PHONE_CATEGORY_SPECS = (
     (SYSTEM_PHONE_NEW_CODE, "Telefon Täze", "Täze telefonlar (IMEI boýunça hemişelik kategoriýa)"),
@@ -24,7 +26,36 @@ SYSTEM_PHONE_CATEGORY_SPECS = (
 
 
 def is_system_category_code(code: str | None) -> bool:
-    return (code or "").strip().upper() in SYSTEM_PHONE_CATEGORY_CODES
+    return (code or "").strip().upper() in SYSTEM_CATEGORY_CODES
+
+
+def ensure_system_service_category(session: Session | None = None) -> int:
+    """Гарантирует наличие системной категории 'Serwis hyzmatlary' для бесштучных услуг."""
+    def _ensure(sess: Session) -> int:
+        cat = sess.scalar(select(Category).where(Category.code == SYSTEM_SERVICE_CODE))
+        if cat is None:
+            cat = sess.scalar(select(Category).where(func.lower(Category.name) == "serwis hyzmatlary"))
+        if cat is None:
+            cat = Category(
+                name="Serwis hyzmatlary",
+                code=SYSTEM_SERVICE_CODE,
+                description="Galyndysyz serwis we hyzmatlar (diňe sazlamalardan dolandyrylýar)",
+                is_active=True,
+            )
+            sess.add(cat)
+            sess.flush()
+        else:
+            if not cat.is_active:
+                cat.is_active = True
+            if cat.code != SYSTEM_SERVICE_CODE:
+                cat.code = SYSTEM_SERVICE_CODE
+            sess.flush()
+        return cat.id
+
+    if session is not None:
+        return _ensure(session)
+    with SessionLocal() as owned, owned.begin():
+        return _ensure(owned)
 
 
 def ensure_system_phone_categories(session: Session | None = None) -> dict[str, int]:
@@ -58,13 +89,14 @@ def ensure_system_phone_categories(session: Session | None = None) -> dict[str, 
 
 
 def get_low_stock_products():
-    """Возвращает активные товары, остаток которых достиг минимума (исключая одиночные телефоны)."""
+    """Возвращает активные товары, остаток которых достиг минимума (исключая одиночные телефоны и услуги)."""
     with SessionLocal() as session:
         statement = (
             select(Product)
             .where(
                 Product.is_active.is_(True),
                 Product.is_phone_unit.is_(False),
+                Product.is_service.is_(False),
                 Product.min_stock_quantity > 0,
                 Product.stock_quantity <= Product.min_stock_quantity,
             )
@@ -82,6 +114,7 @@ def get_low_stock_products_detailed() -> list[dict]:
             .where(
                 Product.is_active.is_(True),
                 Product.is_phone_unit.is_(False),
+                Product.is_service.is_(False),
                 Product.min_stock_quantity > 0,
                 Product.stock_quantity <= Product.min_stock_quantity,
             )
@@ -225,6 +258,7 @@ def list_products_inventory(include_archived: bool = False) -> tuple[list[dict],
         stmt = (
             select(Product, Category.name)
             .join(Category, Product.category_id == Category.id)
+            .where(Product.is_service.is_(False))
             .order_by(Product.is_active.desc(), Product.name.asc())
         )
         if not include_archived:
@@ -1261,3 +1295,215 @@ def update_standalone_phone(
         session.flush()
         session.refresh(stock_item)
         return stock_item
+
+
+# ── Бесштучные услуги (Servis) — управляются только из Sazlamalar ─────────
+
+
+def list_services(include_inactive: bool = False) -> list[dict]:
+    """Возвращает список бесштучных услуг (Product.is_service == True)."""
+    with SessionLocal() as session:
+        stmt = (
+            select(Product)
+            .where(Product.is_service.is_(True))
+            .order_by(Product.is_active.desc(), Product.name.asc())
+        )
+        if not include_inactive:
+            stmt = stmt.where(Product.is_active.is_(True))
+        prods = session.scalars(stmt).all()
+        result: list[dict] = []
+        for p in prods:
+            price_info = SettingsService.get_service_default_price(p.id, session=session)
+            cost_info = SettingsService.get_product_default_cost(p.id, session=session)
+            result.append({
+                "id": p.id,
+                "sku": p.sku,
+                "name": p.name,
+                "description": p.specification or "",
+                "default_price": price_info[0] if price_info else Decimal("0.00"),
+                "price_currency": price_info[1] if price_info else "TMT",
+                "default_cost": cost_info[0] if cost_info else Decimal("0.00"),
+                "cost_currency": cost_info[1] if cost_info else "TMT",
+                "is_active": bool(p.is_active),
+            })
+        return result
+
+
+def save_service(
+    service_id: int | None,
+    name: str,
+    default_price: Decimal | float | str = Decimal("0.00"),
+    price_currency: str = "TMT",
+    default_cost: Decimal | float | str = Decimal("0.00"),
+    cost_currency: str = "TMT",
+    description: str = "",
+) -> Product:
+    """Создаёт или обновляет бесштучную услугу (Servis) без остатков на складе."""
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("Serwis hyzmatynyň adyny giriziň.")
+    p_curr = (price_currency or "TMT").strip().upper()
+    if p_curr not in ("TMT", "USD"):
+        p_curr = "TMT"
+    c_curr = (cost_currency or "TMT").strip().upper()
+    if c_curr not in ("TMT", "USD"):
+        c_curr = "TMT"
+    try:
+        price_dec = max(Decimal("0.00"), Decimal(str(default_price or 0)).quantize(Decimal("0.01")))
+    except (InvalidOperation, ValueError):
+        price_dec = Decimal("0.00")
+    try:
+        cost_dec = max(Decimal("0.00"), Decimal(str(default_cost or 0)).quantize(Decimal("0.01")))
+    except (InvalidOperation, ValueError):
+        cost_dec = Decimal("0.00")
+
+    with SessionLocal() as session, session.begin():
+        cat_id = ensure_system_service_category(session)
+        if service_id is None:
+            prod = Product(
+                category_id=cat_id,
+                sku=f"SRV-{uuid4().hex[:8].upper()}",
+                barcode=None,
+                name=clean_name,
+                brand="Serwis",
+                model=None,
+                specification=(description or "").strip() or None,
+                stock_quantity=0,
+                min_stock_quantity=0,
+                is_active=True,
+                is_phone_unit=False,
+                is_service=True,
+            )
+            session.add(prod)
+            session.flush()
+        else:
+            prod = session.get(Product, int(service_id))
+            if prod is None or not getattr(prod, "is_service", False):
+                raise ValueError("Serwis hyzmaty tapylmady.")
+            prod.name = clean_name
+            prod.specification = (description or "").strip() or None
+            prod.category_id = cat_id
+            prod.stock_quantity = 0
+            prod.min_stock_quantity = 0
+            session.flush()
+
+        SettingsService.set_service_default_price(prod.id, price_dec, p_curr, session=session)
+        SettingsService.set_product_default_cost(prod.id, cost_dec, c_curr, session=session)
+
+        import contextlib
+
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.services.search_engine import sync_product_fts
+
+        with contextlib.suppress(SQLAlchemyError):
+            sync_product_fts(session, prod)
+
+        session.refresh(prod)
+        return prod
+
+
+def set_service_active(service_id: int, active: bool) -> None:
+    with SessionLocal() as session, session.begin():
+        prod = session.get(Product, int(service_id))
+        if prod is None or not getattr(prod, "is_service", False):
+            raise ValueError("Serwis hyzmaty tapylmady.")
+        prod.is_active = bool(active)
+        session.flush()
+
+
+# ── Массовые операции для группового управления складом ──────────────────
+
+
+def bulk_update_products_category(product_ids: list[int], new_category_id: int) -> int:
+    """Массово меняет категорию у обычных товаров (пропускает системные телефоны и услуги)."""
+    clean_ids = [int(pid) for pid in product_ids if pid]
+    if not clean_ids:
+        return 0
+    with SessionLocal() as session, session.begin():
+        cat = session.get(Category, int(new_category_id))
+        if cat is None or not cat.is_active:
+            raise ValueError("Saýlanan kategoriýa tapylmady ýa-da işjeň däl.")
+        if is_system_category_code(cat.code):
+            raise ValueError("Ulgam kategoriýasyna köpçülikleýin geçirip bolmaýar.")
+        prods = session.scalars(
+            select(Product).where(
+                Product.id.in_(clean_ids),
+                Product.is_phone_unit.is_(False),
+                Product.is_service.is_(False),
+            )
+        ).all()
+        updated = 0
+        for p in prods:
+            p.category_id = cat.id
+            updated += 1
+        session.flush()
+        return updated
+
+
+def bulk_update_products_min_stock(product_ids: list[int], min_stock: int) -> int:
+    """Массово обновляет минимальный остаток у штучных товаров."""
+    clean_ids = [int(pid) for pid in product_ids if pid]
+    if not clean_ids:
+        return 0
+    val = max(0, int(min_stock))
+    with SessionLocal() as session, session.begin():
+        prods = session.scalars(
+            select(Product).where(
+                Product.id.in_(clean_ids),
+                Product.is_phone_unit.is_(False),
+                Product.is_service.is_(False),
+            )
+        ).all()
+        for p in prods:
+            p.min_stock_quantity = val
+        session.flush()
+        return len(prods)
+
+
+def bulk_update_products_cost(
+    product_ids: list[int],
+    unit_cost: Decimal | float | str,
+    currency: str = "USD",
+) -> int:
+    """Массово обновляет базовую себестоимость у выбранных штучных товаров."""
+    clean_ids = [int(pid) for pid in product_ids if pid]
+    if not clean_ids:
+        return 0
+    cost_dec = Decimal(str(unit_cost)).quantize(Decimal("0.01"))
+    if cost_dec < 0:
+        raise ValueError("Öz bahasy otrisatel bolup bilmez.")
+    curr = (currency or "USD").strip().upper()
+    if curr not in ("USD", "TMT"):
+        curr = "USD"
+    with SessionLocal() as session, session.begin():
+        prods = session.scalars(
+            select(Product).where(
+                Product.id.in_(clean_ids),
+                Product.is_phone_unit.is_(False),
+                Product.is_service.is_(False),
+            )
+        ).all()
+        for p in prods:
+            SettingsService.set_product_default_cost(p.id, cost_dec, curr, session=session)
+        session.flush()
+        return len(prods)
+
+
+def bulk_set_products_active(product_ids: list[int], active: bool) -> int:
+    """Массово деактивирует или восстанавливает выбранные товары."""
+    clean_ids = [int(pid) for pid in product_ids if pid]
+    if not clean_ids:
+        return 0
+    with SessionLocal() as session, session.begin():
+        prods = session.scalars(
+            select(Product).where(Product.id.in_(clean_ids), Product.is_service.is_(False))
+        ).all()
+        changed = 0
+        for p in prods:
+            if not active and p.stock_quantity > 0:
+                continue
+            p.is_active = bool(active)
+            changed += 1
+        session.flush()
+        return changed

@@ -1141,3 +1141,73 @@ class FinanceService:
             "year": y,
             "month": m,
         }
+
+    @staticmethod
+    def list_expenses(
+        session: Session,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
+        category: str | None = None,
+        currency: str | None = None,
+        search: str = "",
+    ) -> list[Expense]:
+        """Возвращает список операционных расходов с фильтрами (новые сверху)."""
+        stmt = select(Expense).order_by(Expense.expense_date.desc(), Expense.id.desc())
+        if date_from is not None:
+            stmt = stmt.where(Expense.expense_date >= date_from)
+        if date_to is not None:
+            stmt = stmt.where(Expense.expense_date <= date_to)
+        if category:
+            stmt = stmt.where(Expense.category == category)
+        if currency in ("USD", "TMT"):
+            stmt = stmt.where(Expense.currency == currency)
+        rows = list(session.scalars(stmt).all())
+        q = (search or "").strip().lower()
+        if q:
+            rows = [
+                r
+                for r in rows
+                if q in f"{r.id} {r.category} {r.description or ''} {r.currency}".lower()
+            ]
+        return rows
+
+    @staticmethod
+    def delete_expense_with_refund(
+        session: Session,
+        expense_id: int,
+        reason: str = "Çykdajy ýatyryldy",
+    ) -> None:
+        """Удаляет запись расхода и возвращает списанную сумму обратно в кассу (со сторно-движением)."""
+        exp = session.get(Expense, int(expense_id))
+        if exp is None:
+            raise ValueError("Çykdajy ýazgysy tapylmady.")
+        curr = (exp.currency or "TMT").strip().upper()
+        amt = _money(_decimal(exp.amount))
+        from app.services.settings_service import SettingsService
+
+        rate = _validate_rate(exp.exchange_rate or SettingsService.get_default_exchange_rate())
+        regs = SalesService.ensure_default_registers(session)
+        reg = regs[curr]
+        desc = f"Storno çykdajy #{exp.id} ({exp.category}): {reason}"[:255]
+        CashService.adjust_register_balance(
+            session=session,
+            cash_register_id=reg.id,
+            amount=amt,
+            transaction_type="income",
+            currency=curr,
+            exchange_rate=rate,
+            description=desc,
+        )
+        session.add(
+            CashMovement(
+                movement_date=datetime.now(),
+                movement_type="correction_income",
+                currency=curr,
+                amount=amt,
+                exchange_rate=rate,
+                cash_register_id=reg.id,
+                description=desc,
+            )
+        )
+        session.delete(exp)
+        session.flush()

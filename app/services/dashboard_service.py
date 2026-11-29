@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.category import Category
+from app.models.expense import Expense
 from app.models.product import Product
 from app.models.purchase import Purchase
 from app.models.purchase_item import PurchaseItem
@@ -39,6 +40,7 @@ from app.ui.dashboard.models import (
     ZERO,
     Bucket,
     DashboardData,
+    GoalProgress,
     KpiValue,
     Money,
     PlanProgress,
@@ -273,7 +275,8 @@ class DashboardService:
                 result[s.id] = (Decimal(0), None)
             else:
                 ratio = min(Decimal(1), paid / total)
-                result[s.id] = (ratio, last_dt_by_sale.get(s.id) or s.sale_date)
+                # Прибыль Simurg после выплаты записывается задним числом на дату продажи
+                result[s.id] = (ratio, s.sale_date)
 
         return result
 
@@ -369,11 +372,58 @@ class DashboardService:
         prod_map: dict[int, Product] = {}
         cat_name_by_prod: dict[int, str] = {}
         phone_unit_ids: set[int] = set()
+        service_ids: set[int] = set()
         for prod, cname in prod_cat_rows:
             prod_map[prod.id] = prod
             cat_name_by_prod[prod.id] = cname or "Kategoriýasyz"
             if getattr(prod, "is_phone_unit", False):
                 phone_unit_ids.add(prod.id)
+            if getattr(prod, "is_service", False):
+                service_ids.add(prod.id)
+
+        # Состояние проданных IMEI-устройств (для целей Täze / B/U telefon)
+        sold_si_ids = sorted({int(si.stock_item_id) for si in sale_items if si.stock_item_id})
+        si_cond_map: dict[int, str] = {}
+        for chunk in _chunked(sold_si_ids):
+            for sid_k, cond_k in session.execute(
+                select(StockItem.id, StockItem.condition).where(StockItem.id.in_(chunk))
+            ).all():
+                si_cond_map[int(sid_k)] = (cond_k or "new").strip().lower()
+
+        # Расходы за охватывающий диапазон (1 SQL-запрос)
+        min_exp_dt = min(scale.start, prev_start, spark_start)
+        max_exp_dt = max(scale.end, prev_end, spark_end)
+        exp_rows = session.scalars(
+            select(Expense).where(Expense.expense_date.between(min_exp_dt, max_exp_dt))
+        ).all()
+        cur_exp_money = Money()
+        lfl_cur_exp = ZERO
+        lfl_prev_exp = ZERO
+        spark_exp = [ZERO] * 14
+        for exp in exp_rows:
+            if exp.expense_date is None:
+                continue
+            e_cur = (exp.currency or "TMT").strip().upper()
+            e_rate = _safe_rate(exp.exchange_rate, rate)
+            e_amt = _money(exp.amount)
+            e_eq = _convert(e_amt, e_cur, "TMT", e_rate)
+            e_dt = exp.expense_date
+            if spark_start <= e_dt <= spark_end:
+                ex_idx = (e_dt.date() - spark_start_d).days
+                if 0 <= ex_idx < 14:
+                    spark_exp[ex_idx] = _money(spark_exp[ex_idx] + e_eq)
+            if cur_lfl_start <= e_dt <= cur_lfl_end:
+                lfl_cur_exp = _money(lfl_cur_exp + e_eq)
+            elif prev_start <= e_dt <= prev_end:
+                lfl_prev_exp = _money(lfl_prev_exp + e_eq)
+            if scale.start <= e_dt <= scale.end:
+                cur_exp_money = cur_exp_money.add(
+                    Money(
+                        usd=e_amt if e_cur == "USD" else ZERO,
+                        tmt=e_amt if e_cur != "USD" else ZERO,
+                        eq_tmt=e_eq,
+                    )
+                )
 
         # 3. Загружаем закупки за охватывающий диапазон (SQL-фильтр)
         pur_rows = session.scalars(
@@ -431,6 +481,10 @@ class DashboardService:
         today_sales_tmt = ZERO
         today_sales_usd = ZERO
         plan_fact_tmt = ZERO
+        goal_segments = ("all", "piece", "imei", "new_phone", "used_phone", "simurg", "service")
+        month_sales_by_seg: dict[str, Decimal] = {seg: ZERO for seg in goal_segments}
+        month_profit_by_seg: dict[str, Decimal] = {seg: ZERO for seg in goal_segments}
+        cur_profit_by_filter: dict[str, Money] = {f: Money() for f in ("all", "imei", "piece")}
 
         # Для Топ-5 по прибыли (по товарам и по брендам для каждого фильтра)
         top_prod_acc: dict[str, dict[int, list]] = {f: {} for f in ("all", "imei", "piece")}
@@ -485,9 +539,27 @@ class DashboardService:
                 else:
                     today_sales_tmt = _money(today_sales_tmt + line.rev_in_sale_curr)
 
-            # План месяца (календарный месяц focus_ref)
+            # План месяца (календарный месяц focus_ref) — по всем сегментам целей
+            is_srv_item = si.product_id in service_ids
+            line_segs = ["all"]
+            if is_srv_item:
+                line_segs.append("service")
+            elif imei_flag:
+                line_segs.append("imei")
+                cond_k = si_cond_map.get(int(si.stock_item_id), "new") if si.stock_item_id else "new"
+                line_segs.append("used_phone" if cond_k == "used" else "new_phone")
+            else:
+                line_segs.append("piece")
+            if is_sim:
+                line_segs.append("simurg")
+
             if plan_start <= sale_dt <= plan_end:
                 plan_fact_tmt = _money(plan_fact_tmt + line.rev_eq_tmt)
+                for seg in line_segs:
+                    month_sales_by_seg[seg] = _money(month_sales_by_seg[seg] + line.rev_eq_tmt)
+            if prof_ratio > Decimal(0) and recog_dt is not None and plan_start <= recog_dt <= plan_end:
+                for seg in line_segs:
+                    month_profit_by_seg[seg] = _money(month_profit_by_seg[seg] + line.profit_eq_tmt)
 
             # Sparkline (14 дней)
             if spark_start <= sale_dt <= spark_end:
@@ -544,6 +616,7 @@ class DashboardService:
                 for fkey in matching_filters:
                     sl = buckets[prof_b_idx].by_filter[fkey]
                     sl.profit = sl.profit.add(prof_money)
+                    cur_profit_by_filter[fkey] = cur_profit_by_filter[fkey].add(prof_money)
                     period_profit_by_filter[fkey] = _money(
                         period_profit_by_filter[fkey] + line.profit_eq_tmt
                     )
@@ -812,19 +885,28 @@ class DashboardService:
         s_delta, s_new = calc_delta_pct(lfl_cur_sales, lfl_prev_sales)
         p_delta, p_new = calc_delta_pct(lfl_cur_profit, lfl_prev_profit)
         pur_delta, pur_new = calc_delta_pct(lfl_cur_pur, lfl_prev_pur)
+        e_delta, e_new = calc_delta_pct(lfl_cur_exp, lfl_prev_exp)
         kpi = {
             "sales": KpiValue("sales", cur_sales_money, lfl_prev_sales, s_delta, s_new, spark_sales),
             "profit": KpiValue("profit", cur_profit_money, lfl_prev_profit, p_delta, p_new, spark_profit),
             "purchases": KpiValue("purchases", cur_pur_money, lfl_prev_pur, pur_delta, pur_new, spark_pur),
+            "expenses": KpiValue("expenses", cur_exp_money, lfl_prev_exp, e_delta, e_new, spark_exp),
             "cash": KpiValue("cash", cash_money, None, None, False, []),
         }
 
-        # 9. Предзагрузка себестоимости (1 запрос settings + 1 запрос последних закупок)
-        dc_row = session.scalar(select(Setting).where(Setting.key == "product_default_costs"))
+        # 9. Предзагрузка себестоимости и целей (1 запрос settings + 1 запрос последних закупок)
+        setting_rows = session.scalars(
+            select(Setting).where(
+                Setting.key.in_(("product_default_costs", "dashboard_monthly_goals"))
+            )
+        ).all()
+        settings_fast = {r.key: r.value for r in setting_rows}
+        raw_dc_val = settings_fast.get("product_default_costs")
+        raw_goals_val = settings_fast.get("dashboard_monthly_goals")
         default_costs_map: dict[int, tuple[Decimal, str]] = {}
-        if dc_row and dc_row.value:
+        if raw_dc_val:
             try:
-                parsed_dc = json.loads(dc_row.value)
+                parsed_dc = json.loads(raw_dc_val)
                 if isinstance(parsed_dc, dict):
                     for k_str, entry in parsed_dc.items():
                         if isinstance(entry, dict) and "unit_cost" in entry:
@@ -908,12 +990,13 @@ class DashboardService:
         runway_all: list[RunwayRow] = []
 
         for pid, prod in prod_map.items():
-            if not prod.is_active:
+            if not prod.is_active or getattr(prod, "is_service", False):
                 continue
+            is_phone = bool(getattr(prod, "is_phone_unit", False))
             imei_list = imei_items_by_prod.get(pid, [])
             imei_cnt = len(imei_list)
             raw_qty = max(0, int(prod.stock_quantity or 0))
-            stock_qty = imei_cnt if getattr(prod, "is_phone_unit", False) else raw_qty
+            stock_qty = imei_cnt if is_phone else raw_qty
             min_qty = max(0, int(prod.min_stock_quantity or 0))
             sold_n = sold_in_runway.get(pid, 0)
             avg_daily = (Decimal(sold_n) / Decimal(runway_days)) if sold_n > 0 else ZERO
@@ -966,27 +1049,31 @@ class DashboardService:
                         val_tmt_native = _money(val_tmt_native + lv)
                         c_ent["tmt_native"] = _money(c_ent["tmt_native"] + lv)
 
-            # Runway логика (6.9)
-            if stock_qty == 0 and (sold_n > 0 or min_qty > 0):
-                runway_all.append(
-                    RunwayRow(pid, prod.name, sub, 0, min_qty, avg_daily, 0, "out")
-                )
-            elif avg_daily > ZERO:
-                d_left = math.ceil(float(Decimal(stock_qty) / avg_daily))
-                if d_left <= lead_time_days:
-                    st_code = "critical"
-                elif d_left <= 7:
-                    st_code = "warn"
-                else:
-                    st_code = "ok"
-                if d_left <= 14 or stock_qty <= min_qty:
+            # Runway логика (6.9): ТОЛЬКО штучные товары (телефоны по IMEI и услуги исключены полностью)
+            is_imei_only_prod = is_phone or (imei_cnt > 0 and imei_cnt >= raw_qty)
+            if not is_imei_only_prod and pid not in phone_unit_ids:
+                if stock_qty == 0 and (sold_n > 0 or min_qty > 0):
+                    # Дополнительно проверяем, не являлся ли товар исключительно IMEI-позицией в прошлых продажах
+                    if not (min_qty == 0 and any(si.product_id == pid and (si.imei or si.stock_item_id) for si in sale_items)):
+                        runway_all.append(
+                            RunwayRow(pid, prod.name, sub, 0, min_qty, avg_daily, 0, "out")
+                        )
+                elif avg_daily > ZERO:
+                    d_left = math.ceil(float(Decimal(stock_qty) / avg_daily))
+                    if d_left <= lead_time_days:
+                        st_code = "critical"
+                    elif d_left <= 7:
+                        st_code = "warn"
+                    else:
+                        st_code = "ok"
+                    if d_left <= 14 or stock_qty <= min_qty:
+                        runway_all.append(
+                            RunwayRow(pid, prod.name, sub, stock_qty, min_qty, avg_daily, d_left, st_code)
+                        )
+                elif stock_qty <= min_qty and min_qty > 0:
                     runway_all.append(
-                        RunwayRow(pid, prod.name, sub, stock_qty, min_qty, avg_daily, d_left, st_code)
+                        RunwayRow(pid, prod.name, sub, stock_qty, min_qty, ZERO, None, "no_sales")
                     )
-            elif stock_qty <= min_qty and min_qty > 0:
-                runway_all.append(
-                    RunwayRow(pid, prod.name, sub, stock_qty, min_qty, ZERO, None, "no_sales")
-                )
 
             # Залежавшийся штучный товар (6.10): только если есть приход старше порога
             if not getattr(prod, "is_phone_unit", False) and stock_qty > 0 and pid not in sold_in_slow:
@@ -1044,18 +1131,19 @@ class DashboardService:
             threshold_days=slow_days,
         )
 
-        # 10. План месяца (6.11)
+        # 10. План месяца (6.11) + настраиваемые цели (Aýlyk meýilnama)
+        if (plan_month_y, plan_month_m) < (ref.year, ref.month):
+            elapsed_days = plan_days
+        elif (plan_month_y, plan_month_m) > (ref.year, ref.month):
+            elapsed_days = 0
+        else:
+            elapsed_days = ref.day
+        exp_pct = int(((Decimal(elapsed_days) / Decimal(plan_days)) * Decimal(100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
         plan_obj: PlanProgress | None = None
         if plan_tmt is not None and plan_tmt > ZERO:
-            if (plan_month_y, plan_month_m) < (ref.year, ref.month):
-                elapsed_days = plan_days
-            elif (plan_month_y, plan_month_m) > (ref.year, ref.month):
-                elapsed_days = 0
-            else:
-                elapsed_days = ref.day
             expected_tmt = _money(plan_tmt * Decimal(elapsed_days) / Decimal(plan_days))
             prog_pct = int(((plan_fact_tmt / plan_tmt) * Decimal(100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-            exp_pct = int(((Decimal(elapsed_days) / Decimal(plan_days)) * Decimal(100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
             behind = max(ZERO, _money(expected_tmt - plan_fact_tmt))
             plan_obj = PlanProgress(
                 plan_tmt=plan_tmt,
@@ -1065,6 +1153,86 @@ class DashboardService:
                 expected_pct=exp_pct,
                 behind_tmt=behind,
                 is_on_track=(behind <= ZERO),
+            )
+
+        # Настраиваемые цели из dashboard_monthly_goals (или fallback на plan_tmt)
+        goals_cfg: list[dict] = []
+        if raw_goals_val:
+            try:
+                parsed_g = json.loads(raw_goals_val)
+                if isinstance(parsed_g, list):
+                    goals_cfg = parsed_g
+            except ValueError:
+                goals_cfg = []
+        if not goals_cfg and plan_tmt is not None and plan_tmt > ZERO:
+            goals_cfg = [{
+                "id": "goal_legacy_sales",
+                "label": "Umumy satyş",
+                "metric": "sales",
+                "segment": "all",
+                "target": f"{plan_tmt:.2f}",
+                "currency": "TMT",
+                "enabled": True,
+            }]
+
+        default_goal_labels = {
+            ("sales", "all"): "Umumy satyş",
+            ("profit", "all"): "Umumy peýda",
+            ("sales", "piece"): "Satyş (Ştuk haryt)",
+            ("profit", "piece"): "Peýda (Ştuk haryt)",
+            ("sales", "imei"): "Satyş (IMEI telefon)",
+            ("profit", "imei"): "Peýda (IMEI telefon)",
+            ("sales", "new_phone"): "Satyş (Täze telefon)",
+            ("profit", "new_phone"): "Peýda (Täze telefon)",
+            ("sales", "used_phone"): "Satyş (B/U telefon)",
+            ("profit", "used_phone"): "Peýda (B/U telefon)",
+            ("sales", "simurg"): "Satyş (Simurg)",
+            ("profit", "simurg"): "Peýda (Simurg)",
+            ("sales", "service"): "Satyş (Serwis)",
+            ("profit", "service"): "Peýda (Serwis)",
+        }
+
+        goals_progress: list[GoalProgress] = []
+        for idx_g, g in enumerate(goals_cfg):
+            if not isinstance(g, dict) or not g.get("enabled", True):
+                continue
+            metric = str(g.get("metric", "sales")).strip().lower()
+            if metric not in ("sales", "profit"):
+                metric = "sales"
+            seg = str(g.get("segment", "all")).strip().lower()
+            if seg not in goal_segments:
+                seg = "all"
+            g_cur = str(g.get("currency", "TMT")).strip().upper()
+            if g_cur not in ("TMT", "USD"):
+                g_cur = "TMT"
+            try:
+                tgt = _money(Decimal(str(g.get("target", "0")).replace(",", ".")))
+            except (InvalidOperation, ValueError):
+                continue
+            if tgt <= ZERO:
+                continue
+
+            fact_tmt = month_sales_by_seg[seg] if metric == "sales" else month_profit_by_seg[seg]
+            fact_val = _convert(fact_tmt, "TMT", g_cur, rate) if g_cur == "USD" else fact_tmt
+            exp_val = _money(tgt * Decimal(elapsed_days) / Decimal(plan_days))
+            g_pct = int(((fact_val / tgt) * Decimal(100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+            g_behind = max(ZERO, _money(exp_val - fact_val))
+            lbl = str(g.get("label") or "").strip() or default_goal_labels.get((metric, seg), "Meýilnama")
+            goals_progress.append(
+                GoalProgress(
+                    goal_id=str(g.get("id") or f"goal_{idx_g + 1}"),
+                    label=lbl,
+                    metric=metric,
+                    segment=seg,
+                    currency=g_cur,
+                    target=tgt,
+                    fact=fact_val,
+                    expected=exp_val,
+                    progress_pct=g_pct,
+                    expected_pct=exp_pct,
+                    behind=g_behind,
+                    is_on_track=(g_behind <= ZERO),
+                )
             )
 
         # 11. Баннер критического остатка (только stock == 0) и полный список low_stock
@@ -1097,4 +1265,6 @@ class DashboardService:
             used_phones=used_phones,
             accessories=int(stock_val.get("accessories_count", 0)),
             generated_at=datetime.now(),
+            goals=goals_progress,
+            profit_by_filter=cur_profit_by_filter,
         )

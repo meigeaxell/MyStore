@@ -1,8 +1,8 @@
-"""Карточка графика и календарной тепловой карты (ChartCard)."""
+"""Карточка графика и календарной тепловой карты (ChartCard) с интуитивным переключением таймлайнов."""
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QStackedWidget,
     QWidget,
@@ -20,13 +21,16 @@ from app.ui.dashboard.models import DashboardData, Money
 from app.ui.dashboard.state import DashboardState
 from app.ui.dashboard.timescale import (
     CHART_ITEM_FILTERS,
-    TIMELINE_META,
+    MONTH_NAMES_FULL,
     TIMELINE_ORDER,
-    can_pan_forward,
+    shift_month,
 )
 from app.ui.dashboard.widgets.bar_chart import NewBarChart
 from app.ui.dashboard.widgets.calendar_heatmap import CalendarHeatmap
+from app.ui.report_widgets import SegmentedBar
 from app.ui.widgets import Card, money_str
+
+_LEVEL_LABELS = ("Ýyl", "Aý", "Hepde", "Gün", "Sagat")  # соответствует TIMELINE_ORDER = ("year", "month", "week", "day", "hour")
 
 
 def _make_chip(text: str, checkable: bool = True, width: int | None = None) -> QPushButton:
@@ -41,7 +45,7 @@ def _make_chip(text: str, checkable: bool = True, width: int | None = None) -> Q
 
 
 class ChartCard(Card):
-    """Обёртка над CalendarHeatmap и NewBarChart с единым DashboardState."""
+    """Обёртка над CalendarHeatmap и NewBarChart с простым и мгновенным переключением масштаба."""
 
     def __init__(self, state: DashboardState, parent: QWidget | None = None) -> None:
         super().__init__(margins=(16, 12, 16, 12), spacing=8)
@@ -50,39 +54,37 @@ class ChartCard(Card):
         self._state = state
         self._data: DashboardData | None = None
 
-        # 1. Верхняя панель: заголовок слева, навигация ◀ − [Günler] + ▶ справа
+        # 1. Верхняя панель: кликабельный выбор периода слева + SegmentedBar масштабов справа (без ◀ − + ▶)
         head = QHBoxLayout()
-        head.setSpacing(5)
-        self._title_lbl = QLabel("Günler boýunça")
-        self._title_lbl.setObjectName("cardTitle")
-        head.addWidget(self._title_lbl, 1)
+        head.setSpacing(8)
 
-        self._prev_btn = _make_chip("◀", checkable=False, width=28)
-        self._prev_btn.setToolTip("Öňki döwür")
-        self._prev_btn.clicked.connect(lambda: self._state.pan(-1))
+        self._period_btn = QPushButton("Günler boýunça ▾")
+        self._period_btn.setAutoDefault(False)
+        self._period_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._period_btn.setToolTip("Döwri (aý / gün / ýyl) çalt saýlamak üçin basyň")
+        self._period_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {theme.NAVY}; border: 1px solid transparent; "
+            "border-radius: 8px; padding: 4px 10px; font-size: 11.2pt; font-weight: 800; text-align: left; }"
+            f"QPushButton:hover {{ background: {theme.SURFACE_SUBTLE}; border-color: {theme.BORDER}; }}"
+        )
+        self._period_btn.clicked.connect(self._open_period_menu)
+        head.addWidget(self._period_btn)
 
-        self._zoom_out_btn = _make_chip("−", checkable=False, width=28)
-        self._zoom_out_btn.setToolTip("Uzaklaşdyr (Sagatlar → Günler → Hepdeler → Aýlar → Ýyllar)")
-        self._zoom_out_btn.clicked.connect(lambda: self._state.zoom(-1))
+        self._today_btn = _make_chip("Şu gün", checkable=False)
+        self._today_btn.setToolTip("Häzirki döwre gaýtar")
+        self._today_btn.clicked.connect(self._state.reset_today)
+        self._today_btn.setVisible(False)
+        head.addWidget(self._today_btn)
 
-        self._level_btn = _make_chip("Günler", checkable=False)
-        self._level_btn.setMinimumWidth(68)
-        self._level_btn.setToolTip("Şu güne gaýtar")
-        self._level_btn.clicked.connect(self._state.reset_today)
+        head.addStretch(1)
 
-        self._zoom_in_btn = _make_chip("+", checkable=False, width=28)
-        self._zoom_in_btn.setToolTip("Ýakynlaşdyr (Ýyllar → Aýlar → Hepdeler → Günler → Sagatlar)")
-        self._zoom_in_btn.clicked.connect(lambda: self._state.zoom(1))
-
-        self._next_btn = _make_chip("▶", checkable=False, width=28)
-        self._next_btn.setToolTip("Indiki döwür")
-        self._next_btn.clicked.connect(lambda: self._state.pan(1))
-
-        for b in (self._prev_btn, self._zoom_out_btn, self._level_btn, self._zoom_in_btn, self._next_btn):
-            head.addWidget(b)
+        # Прямой переключатель масштабов в 1 клик (Ýyl | Aý | Hepde | Gün | Sagat)
+        self._scale_bar = SegmentedBar(list(_LEVEL_LABELS), self)
+        self._scale_bar.currentChanged.connect(self._on_scale_bar_changed)
+        head.addWidget(self._scale_bar)
         self.body.addLayout(head)
 
-        # 2. Вторая компактная строка: вид (Kalendar | Sütünler) + метрика слева, фильтр (Ählisi / IMEI / Ştuk) справа
+        # 2. Компактная строка: вид (Kalendar | Sütünler) + метрика слева, фильтр (Ählisi / IMEI / Ştuk) справа
         ctrl_row = QHBoxLayout()
         ctrl_row.setSpacing(5)
 
@@ -123,7 +125,7 @@ class ChartCard(Card):
 
         self.body.addLayout(ctrl_row)
 
-        # 2. Кликабельная легенда серий (для режима столбцов)
+        # 3. Кликабельная легенда серий (для режима столбцов)
         self._legend_widget = QWidget()
         leg_row = QHBoxLayout(self._legend_widget)
         leg_row.setContentsMargins(0, 0, 0, 0)
@@ -151,7 +153,7 @@ class ChartCard(Card):
         leg_row.addWidget(self._legend_totals)
         self.body.addWidget(self._legend_widget)
 
-        # 3. Стек: календарь и график столбцов
+        # 4. Стек: календарь и график столбцов
         self._stack = QStackedWidget()
         self.heatmap = CalendarHeatmap(self)
         self.bar_chart = NewBarChart(self)
@@ -173,6 +175,64 @@ class ChartCard(Card):
         sep.setFrameShape(QFrame.Shape.VLine)
         sep.setFixedHeight(18)
         return sep
+
+    def _on_scale_bar_changed(self, idx: int) -> None:
+        if 0 <= idx < len(TIMELINE_ORDER):
+            lvl = TIMELINE_ORDER[idx]
+            if lvl != self._state.level:
+                self._state.set_period(lvl, self._state.focus_date)
+
+    def _open_period_menu(self) -> None:
+        menu = QMenu(self)
+        today = date.today()
+        lvl = self._state.level
+
+        act_now = menu.addAction("Şu gün / häzirki döwür")
+        act_now.triggered.connect(self._state.reset_today)
+        menu.addSeparator()
+
+        if lvl == "day":
+            # Последние 12 месяцев
+            for back in range(12):
+                y, m = shift_month(today.year, today.month, -back)
+                d = date(y, m, min(today.day, 28))
+                lbl = f"{MONTH_NAMES_FULL[m - 1]} {y}"
+                act = menu.addAction(lbl)
+                act.setCheckable(True)
+                act.setChecked(self._state.focus_date.year == y and self._state.focus_date.month == m)
+                act.triggered.connect(lambda _=False, dt=d: self._state.set_period("day", dt))
+        elif lvl == "hour":
+            # Последние 14 дней
+            for back in range(14):
+                d = today - timedelta(days=back)
+                lbl = "Şu gün" if back == 0 else ("Düýn" if back == 1 else d.strftime("%d.%m.%Y"))
+                act = menu.addAction(lbl)
+                act.setCheckable(True)
+                act.setChecked(self._state.focus_date == d)
+                act.triggered.connect(lambda _=False, dt=d: self._state.set_period("hour", dt))
+        elif lvl == "month":
+            # Последние 5 лет
+            for back in range(5):
+                y = today.year - back
+                d = date(y, today.month if back == 0 else 12, 1)
+                act = menu.addAction(f"{y} ýyl")
+                act.setCheckable(True)
+                act.setChecked(self._state.focus_date.year == y)
+                act.triggered.connect(lambda _=False, dt=d: self._state.set_period("month", dt))
+        elif lvl == "week":
+            for back in range(6):
+                d = today - timedelta(weeks=back * 4)
+                lbl = "Soňky 12 hepde" if back == 0 else f"{d.strftime('%d.%m.%Y')} çenli 12 hepde"
+                act = menu.addAction(lbl)
+                act.triggered.connect(lambda _=False, dt=d: self._state.set_period("week", dt))
+        else:
+            for back in range(3):
+                y = today.year - back * 5
+                d = date(y, 1, 1)
+                act = menu.addAction(f"{y - 4} — {y}")
+                act.triggered.connect(lambda _=False, dt=d: self._state.set_period("year", dt))
+
+        menu.exec(self._period_btn.mapToGlobal(self._period_btn.rect().bottomLeft()))
 
     def _style_series_buttons(self) -> None:
         colors = {
@@ -233,9 +293,19 @@ class ChartCard(Card):
         is_day_level = lvl == "day"
         use_calendar = is_day_level and self._state.chart_view == "calendar"
 
-        self._title_lbl.setText(data.scale.chart_title)
+        self._period_btn.setText(f"{data.scale.chart_title} ▾")
+        today = date.today()
+        is_current = (
+            (lvl == "day" and self._state.focus_date.year == today.year and self._state.focus_date.month == today.month)
+            or (lvl == "hour" and self._state.focus_date == today)
+            or (lvl == "month" and self._state.focus_date.year == today.year)
+            or (lvl in ("week", "year") and self._state.focus_date >= today - timedelta(days=2))
+        )
+        self._today_btn.setVisible(not is_current)
 
-        # Синхронизация кнопок состояния
+        lvl_idx = TIMELINE_ORDER.index(lvl)
+        self._scale_bar.set_current_index(lvl_idx, emit=False)
+
         self._cal_btn.setVisible(is_day_level)
         self._bar_btn.setVisible(is_day_level)
         self._cal_btn.setChecked(use_calendar)
@@ -250,16 +320,10 @@ class ChartCard(Card):
         for k, btn in self._filter_btns.items():
             btn.setChecked(k == flt)
 
-        lvl_idx = TIMELINE_ORDER.index(lvl)
         can_out = lvl_idx > 0
         can_in = lvl_idx < len(TIMELINE_ORDER) - 1
-        self._zoom_out_btn.setEnabled(can_out)
-        self._zoom_in_btn.setEnabled(can_in)
-        self._next_btn.setEnabled(can_pan_forward(lvl, self._state.focus_date))
-        self._level_btn.setText(TIMELINE_META[lvl][2])
         self.bar_chart.set_zoom_bounds(can_in, can_out)
 
-        # Итоги выбранного фильтра в легенде
         tot_sal = Money()
         tot_prof = Money()
         tot_pur = Money()

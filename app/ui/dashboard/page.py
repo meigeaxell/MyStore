@@ -55,7 +55,7 @@ class NewDashboardPage(QWidget):
 
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
-        self._debounce.setInterval(150)
+        self._debounce.setInterval(40)
         self._debounce.timeout.connect(self._trigger_load)
 
         self.state.dataNeeded.connect(self._schedule_load)
@@ -146,14 +146,23 @@ class NewDashboardPage(QWidget):
         self.alert_banner.allItemsClicked.connect(self._open_low_stock_dialog)
         self._root.addWidget(self.alert_banner)
 
-        # 3. Ряд KPI из 4 карточек
+        # 3. Ряд KPI из 5 компактных карточек (включая интерактивные Çykdajylar)
         self._kpi_grid = QGridLayout()
-        self._kpi_grid.setSpacing(12)
+        self._kpi_grid.setSpacing(10)
         self.kpi_sales = KpiCard("Satyşlar", theme.SALES, theme.SALES_TEXT, semantic_delta=True)
         self.kpi_profit = KpiCard("Peýda", theme.PROFIT, theme.PROFIT_TEXT, semantic_delta=True)
         self.kpi_purchases = KpiCard("Alyşlar", theme.PURCHASES, theme.PURCHASES, semantic_delta=False)
+        self.kpi_expenses = KpiCard(
+            "Çykdajylar",
+            theme.DANGER,
+            theme.DANGER_TEXT,
+            semantic_delta=True,
+            invert_delta=True,
+            equiv_tooltip="Operasion çykdajylar • Täze ýazmak üçin «+» basyň",
+            quick_action_tooltip="Täze çykdajy ýazmak",
+        )
         self.kpi_cash = KpiCard(
-            "Kassa balansy",
+            "Kassa",
             theme.NAVY,
             theme.NAVY,
             semantic_delta=False,
@@ -162,9 +171,18 @@ class NewDashboardPage(QWidget):
         self.kpi_sales.clicked.connect(lambda: self.navigateRequested.emit("Hasabatlar"))
         self.kpi_profit.clicked.connect(lambda: self.navigateRequested.emit("Hasabatlar"))
         self.kpi_purchases.clicked.connect(lambda: self.navigateRequested.emit("Alyşlar"))
+        self.kpi_expenses.clicked.connect(lambda: self.navigateRequested.emit("Çykdajylar"))
+        self.kpi_expenses.quickActionClicked.connect(self._open_quick_expense_dialog)
         self.kpi_cash.clicked.connect(lambda: self.navigateRequested.emit("Maliýe"))
 
-        for idx, card in enumerate((self.kpi_sales, self.kpi_profit, self.kpi_purchases, self.kpi_cash)):
+        self._kpi_cards = (
+            self.kpi_sales,
+            self.kpi_profit,
+            self.kpi_purchases,
+            self.kpi_expenses,
+            self.kpi_cash,
+        )
+        for idx, card in enumerate(self._kpi_cards):
             self._kpi_grid.addWidget(card, 0, idx)
             self._kpi_grid.setColumnStretch(idx, 1)
         self._root.addLayout(self._kpi_grid)
@@ -195,7 +213,7 @@ class NewDashboardPage(QWidget):
         self.slow_card.allItemsClicked.connect(lambda: self.navigateRequested.emit("Harytlar we sklad"))
 
         self.plan_card = PlanProgressCard(self)
-        self.plan_card.setPlanClicked.connect(lambda: self.navigateRequested.emit("Sazlamalar"))
+        self.plan_card.setPlanClicked.connect(lambda: self.navigateRequested.emit("Meýilnama"))
         self._root.addLayout(self._bottom_grid, 1)
 
         self._apply_responsive_layout(compact=False)
@@ -244,17 +262,26 @@ class NewDashboardPage(QWidget):
     def _cache_key(self) -> tuple:
         rate = SettingsService.get_default_exchange_rate()
         cfg = SettingsService.get_dashboard_analytics_config()
+        goals_raw = SettingsService.get("dashboard_monthly_goals", "")
+        split_p = SettingsService.get_split_dashboard_profit()
         return (
             self.state.level,
             self.state.focus_date,
             str(rate),
             str(cfg.get("monthly_sales_plan_tmt") or ""),
+            goals_raw,
+            split_p,
             cfg.get("runway_window_days"),
             cfg.get("lead_time_days"),
             cfg.get("slow_stock_days"),
         )
 
     def _schedule_load(self) -> None:
+        cached = self._cache.get(self._cache_key())
+        if cached is not None:
+            self._debounce.stop()
+            self._apply_data(cached, animate=True)
+            return
         self._debounce.start()
 
     def refresh_data(self, force: bool = False) -> None:
@@ -333,9 +360,27 @@ class NewDashboardPage(QWidget):
         self.kpi_sales.set_title(f"Satyşlar ({period_label})")
         self.kpi_profit.set_title(f"Peýda ({period_label})")
         self.kpi_purchases.set_title(f"Alyşlar ({period_label})")
+        self.kpi_expenses.set_title(f"Çykdajylar ({period_label})")
+
+        # Опциональная разбивка прибыли IMEI vs Ştuk прямо на карточке Peýda
+        p_imei = data.profit_by_filter.get("imei")
+        p_piece = data.profit_by_filter.get("piece")
+        imei_tmt = p_imei.eq_tmt if p_imei is not None else data.period_profit_by_filter.get("imei", 0)
+        piece_tmt = p_piece.eq_tmt if p_piece is not None else data.period_profit_by_filter.get("piece", 0)
+        split_tip = f"IMEI peýdasy: {money_str(imei_tmt)} TMT\nŞtuk/Serwis peýdasy: {money_str(piece_tmt)} TMT"
+        if SettingsService.get_split_dashboard_profit():
+            self.kpi_profit.set_split_line(
+                f"IMEI: {money_str(imei_tmt)}  •  Ştuk: {money_str(piece_tmt)}",
+                tooltip=split_tip,
+            )
+        else:
+            self.kpi_profit.set_split_line(None, tooltip=split_tip)
+
         self.kpi_sales.set_data(data.kpi["sales"])
         self.kpi_profit.set_data(data.kpi["profit"])
         self.kpi_purchases.set_data(data.kpi["purchases"])
+        if "expenses" in data.kpi:
+            self.kpi_expenses.set_data(data.kpi["expenses"])
         self.kpi_cash.set_data(data.kpi["cash"])
 
         self.status_strip.set_data(data)
@@ -343,7 +388,14 @@ class NewDashboardPage(QWidget):
         self.top_card.set_data(data, item_filter=self.state.item_filter)
         self.runway_card.set_data(data.runway)
         self.slow_card.set_data(data.slow_stock)
-        self.plan_card.set_data(data.plan)
+        self.plan_card.set_data(data.plan, goals=data.goals)
+
+    def _open_quick_expense_dialog(self) -> None:
+        from app.ui.finance_page import ExpenseDialog
+
+        dlg = ExpenseDialog(self)
+        if dlg.exec():
+            self.refresh_data(force=True)
 
     def _open_stock_valuation_dialog(self) -> None:
         if self._data is None:

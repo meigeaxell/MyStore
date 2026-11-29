@@ -69,7 +69,8 @@ class ReportService:
 
         Для обычных продаж: (1, sale.sale_date).
         Для продаж Simurg: прибыль признаётся только после получения выплаты
-        от Simurg (пропорционально оплаченной доле) на дату фактической выплаты.
+        от Simurg (пропорционально оплаченной доле), но записывается задним
+        числом на дату исходной продажи (sale.sale_date).
         """
         if not bool(getattr(sale, "is_simurg", False)):
             return Decimal(1), sale.sale_date
@@ -80,17 +81,7 @@ class ReportService:
             return Decimal(0), None
 
         ratio = min(Decimal(1), paid / total)
-        from app.models.sale_payment import SalePayment
-
-        last_pay_dt = session.scalar(
-            select(SalePayment.payment_date)
-            .where(
-                SalePayment.sale_id == sale.id,
-                SalePayment.payment_type == "payment",
-            )
-            .order_by(SalePayment.payment_date.desc(), SalePayment.id.desc())
-        )
-        return ratio, (last_pay_dt or sale.sale_date)
+        return ratio, sale.sale_date
 
     @staticmethod
     def get_sales_report(
@@ -832,7 +823,7 @@ class ReportService:
         rows = session.execute(
             select(Product, Category.name)
             .join(Category, Product.category_id == Category.id)
-            .where(Product.is_active.is_(True))
+            .where(Product.is_active.is_(True), Product.is_service.is_(False))
             .order_by(Category.name.asc(), Product.name.asc())
         ).all()
 
@@ -855,15 +846,20 @@ class ReportService:
         product_rows = []
 
         for product, cat_name in rows:
-            qty = product.stock_quantity
+            is_phone = bool(getattr(product, "is_phone_unit", False))
             dev_cnt = imei_count_by_product.get(product.id, 0)
-            acc_cnt = max(0, qty - dev_cnt)
+            if is_phone and dev_cnt == 0:
+                continue
+            qty = dev_cnt if is_phone else product.stock_quantity
+            acc_cnt = 0 if is_phone else max(0, qty - dev_cnt)
 
             total_units += qty
             total_accessories += acc_cnt
             by_category[cat_name] = by_category.get(cat_name, 0) + qty
 
-            if qty == 0:
+            if is_phone:
+                state = "Enjam (IMEI)"
+            elif qty == 0:
                 out_of_stock_count += 1
                 state = "Skladda ýok"
             elif product.min_stock_quantity > 0 and qty <= product.min_stock_quantity:
@@ -879,7 +875,8 @@ class ReportService:
                 "category": cat_name,
                 "brand": product.brand or "—",
                 "model": product.model or "—",
-                "stock_quantity": qty,
+                "stock_quantity": None if is_phone else qty,
+                "is_phone_unit": is_phone,
                 "imei_devices": dev_cnt,
                 "quantitative_units": acc_cnt,
                 "min_stock_quantity": product.min_stock_quantity,
@@ -1047,7 +1044,11 @@ class ReportService:
         prod_rows = session.execute(
             select(Product, Category.name)
             .outerjoin(Category, Product.category_id == Category.id)
-            .where(Product.is_active.is_(True), Product.stock_quantity > 0)
+            .where(
+                Product.is_active.is_(True),
+                Product.is_service.is_(False),
+                Product.stock_quantity > 0,
+            )
         ).all()
 
         in_stock_items = session.scalars(

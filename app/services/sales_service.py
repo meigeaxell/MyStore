@@ -380,14 +380,16 @@ class SalesService:
                 stock_item_id = stock_item.id
                 quantity = 1
 
-            requested_quantities[product.id] = requested_quantities.get(product.id, 0) + quantity
-            if product.stock_quantity < quantity:
-                raise ValueError(
-                    f"Skladda '{product.name}' harydy ýeterlik däl "
-                    f"(galyndy: {product.stock_quantity}, gerek: {quantity})."
-                )
+            is_service = bool(getattr(product, "is_service", False))
+            if not is_service:
+                requested_quantities[product.id] = requested_quantities.get(product.id, 0) + quantity
+                if product.stock_quantity < quantity:
+                    raise ValueError(
+                        f"Skladda '{product.name}' harydy ýeterlik däl "
+                        f"(galyndy: {product.stock_quantity}, gerek: {quantity})."
+                    )
 
-            product.stock_quantity -= quantity
+                product.stock_quantity -= quantity
 
             line_amount_item_curr = _money((unit_price * quantity) - discount)
             if line_amount_item_curr < 0:
@@ -755,7 +757,7 @@ class SalesService:
 
         for item in sale_items:
             product = session.get(Product, item.product_id)
-            if product:
+            if product and not bool(getattr(product, "is_service", False)):
                 product.stock_quantity += item.quantity
 
             if item.stock_item_id:

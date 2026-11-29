@@ -117,8 +117,9 @@ def test_simurg_profit_deferred_until_payout(isolated_db):
         sr_all = ReportService.get_sales_report(session)
         debts_after = FinanceService.get_all_outstanding_balances(session)
 
-        assert pr_sale_day["by_currency"]["TMT"]["gross_profit"] == Decimal("0.00")
-        assert pr_payout_day["by_currency"]["TMT"]["gross_profit"] == Decimal("380.00")
+        # После выплаты Simurg прибыль признаётся задним числом на дату продажи (sale_dt), а не на payout_dt
+        assert pr_sale_day["by_currency"]["TMT"]["gross_profit"] == Decimal("380.00")
+        assert pr_payout_day["by_currency"]["TMT"]["gross_profit"] == Decimal("0.00")
         assert sr_all["by_currency"]["TMT"]["gross_profit"] == Decimal("380.00")
         assert debts_after["simurg_debts"]["TMT"] == Decimal("0.00")
 

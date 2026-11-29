@@ -1021,7 +1021,7 @@ class ReportsPage(QWidget):
                 r["name"],
                 r["category"],
                 r["model"],
-                str(r["stock_quantity"]),
+                "IMEI" if r["stock_quantity"] is None else str(r["stock_quantity"]),
                 str(r["imei_devices"]),
                 str(r["quantitative_units"]),
                 r["state"],

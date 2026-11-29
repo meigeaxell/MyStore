@@ -1,7 +1,11 @@
 
-from PySide6.QtCore import QEvent, QSettings
+from __future__ import annotations
+
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -51,6 +55,42 @@ NAV_SECTIONS = [
 ]
 
 NAV_BOTTOM_ITEM = ("Sazlamalar", "settings")
+
+
+class _SearchEscapeFilter(QObject):
+    """Глобальный фильтр Esc для всех поисковых полей приложения:
+    закрывает попапы поиска, очищает текст и снимает фокус с поля ввода."""
+
+    def __init__(self, main_window: MainWindow) -> None:
+        super().__init__(main_window)
+        self._win = main_window
+
+    @staticmethod
+    def _is_search_edit(edit: QLineEdit) -> bool:
+        if edit.isClearButtonEnabled():
+            return True
+        ph = (edit.placeholderText() or "").lower()
+        return any(k in ph for k in ("gözleg", "skan", "imei", "synag", "süzgüç", "search"))
+
+    def eventFilter(self, obj, event) -> bool:
+        if (
+            isinstance(obj, QLineEdit)
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() == Qt.Key.Key_Escape
+            and obj.hasFocus()
+            and self._is_search_edit(obj)
+        ):
+            # Внутри модального диалога, если поле уже пустое — пропускаем Esc на закрытие диалога
+            if isinstance(obj.window(), QDialog) and not obj.text():
+                return False
+            if self._win.sales_page is not None:
+                self._win.sales_page._hide_live_search_popup()
+            if self._win.purchase_page is not None and hasattr(self._win.purchase_page, "_hide_live_search_popup"):
+                self._win.purchase_page._hide_live_search_popup()
+            obj.clear()
+            obj.clearFocus()
+            return True
+        return False
 
 
 class PlaceholderPage(QWidget):
@@ -121,6 +161,10 @@ class MainWindow(QMainWindow):
         self._restore_ui_state()
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self._focus_current_page_search)
         QShortcut(QKeySequence("F5"), self, activated=self._refresh_current_page)
+        self._search_esc_filter = _SearchEscapeFilter(self)
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.installEventFilter(self._search_esc_filter)
         for idx in range(min(9, len(self.nav_buttons))):
             QShortcut(
                 QKeySequence(f"Ctrl+{idx + 1}"),
@@ -174,6 +218,9 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, event) -> None:
+        app_inst = QApplication.instance()
+        if app_inst is not None and hasattr(self, "_search_esc_filter"):
+            app_inst.removeEventFilter(self._search_esc_filter)
         if self.sales_page is not None:
             self.sales_page._hide_live_search_popup()
         self.mobile_server.stop()
@@ -379,13 +426,23 @@ class MainWindow(QMainWindow):
         if title in ("Esasy panel", "MobileStore", "Главная"):
             self._switch_page(0)
             return
-        if title == "Simurg":
+        if title == "Meýilnama":
+            for index, button in enumerate(self.nav_buttons):
+                if button.property("title") == "Sazlamalar":
+                    self._switch_page(index)
+                    widget = self.pages.widget(index)
+                    if hasattr(widget, "section_bar"):
+                        widget.section_bar.set_current_index(1, emit=True)
+                    return
+        if title in ("Simurg", "Çykdajylar"):
             for index, button in enumerate(self.nav_buttons):
                 if button.property("title") == "Maliýe":
                     self._switch_page(index)
                     widget = self.pages.widget(index)
-                    if hasattr(widget, "open_simurg_tab"):
+                    if title == "Simurg" and hasattr(widget, "open_simurg_tab"):
                         widget.open_simurg_tab()
+                    elif title == "Çykdajylar" and hasattr(widget, "open_expenses_tab"):
+                        widget.open_expenses_tab()
                     return
         target = "Harytlar we sklad" if title in ("Sklad", "Haryt katalogi", "Склад", "Каталог товаров") else title
         for index, button in enumerate(self.nav_buttons):
@@ -435,6 +492,7 @@ class MainWindow(QMainWindow):
             "journal_search",
             "simurg_search",
             "sup_search",
+            "expenses_search",
             "sales_search",
             "prod_search",
             "sup_rep_search",
