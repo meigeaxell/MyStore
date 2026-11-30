@@ -7,6 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401
+import app.repositories.product_repository as product_repo_mod
 import app.services.purchase_service as purchase_mod
 import app.services.settings_service as settings_mod
 from app.database.base import Base
@@ -29,6 +30,7 @@ def v12_db(tmp_path, monkeypatch):
     )
     Base.metadata.create_all(engine)
     sf = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    monkeypatch.setattr(product_repo_mod, "SessionLocal", sf)
     monkeypatch.setattr(purchase_mod, "SessionLocal", sf)
     monkeypatch.setattr(settings_mod, "SessionLocal", sf)
     yield sf
@@ -214,9 +216,17 @@ def test_ui_dialogs_default_buttons_and_decimal_dot(v12_db, monkeypatch):
     from PySide6.QtCore import QLocale
     from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QPushButton
 
+    import app.ui.finance_dialogs as finance_dlg_mod
     import app.ui.finance_page as finance_ui_mod
+    import app.ui.product_dialog as product_dlg_mod
+    import app.ui.purchase_dialogs as purchase_dlg_mod
+    import app.ui.sales_dialogs as sales_dlg_mod
 
     monkeypatch.setattr(finance_ui_mod, "SessionLocal", v12_db)
+    monkeypatch.setattr(finance_dlg_mod, "SessionLocal", v12_db)
+    monkeypatch.setattr(product_dlg_mod, "SessionLocal", v12_db)
+    monkeypatch.setattr(purchase_dlg_mod, "SessionLocal", v12_db)
+    monkeypatch.setattr(sales_dlg_mod, "SessionLocal", v12_db)
     QLocale.setDefault(QLocale.c())
     app = QApplication.instance() or QApplication([])
 
