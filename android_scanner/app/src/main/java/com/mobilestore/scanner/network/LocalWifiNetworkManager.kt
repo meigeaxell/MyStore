@@ -10,7 +10,6 @@ import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import javax.net.SocketFactory
 
 data class LocalWifiStatus(
     val hasWifiNetwork: Boolean = false,
@@ -55,23 +54,6 @@ class LocalWifiNetworkManager(
 
     fun setOnWifiChangedListener(listener: (() -> Unit)?) {
         onWifiChangedListener = listener
-    }
-
-    /**
-     * Возвращает SocketFactory активного Wi-Fi (приоритет: выделенный хаб -> любой Wi-Fi),
-     * либо null, если Wi-Fi нет (например, телефон сам раздаёт точку доступа / USB-модем).
-     */
-    fun getPreferredSocketFactory(): SocketFactory? {
-        val dedicated = dedicatedHubNetwork
-        if (dedicated != null && isNetworkAliveWifi(dedicated)) {
-            return dedicated.socketFactory
-        }
-        val passive = passiveWifiNetwork
-        if (passive != null && isNetworkAliveWifi(passive)) {
-            return passive.socketFactory
-        }
-        scanExistingWifiNetwork()
-        return passiveWifiNetwork?.takeIf { isNetworkAliveWifi(it) }?.socketFactory
     }
 
     fun getActiveWifiNetwork(): Network? {

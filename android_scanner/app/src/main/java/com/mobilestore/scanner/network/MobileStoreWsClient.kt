@@ -153,7 +153,9 @@ class MobileStoreWsClient(
 
     private fun openSocket() {
         val cfg = activeConfig
-        webSocket?.cancel()
+        val oldWs = webSocket
+        webSocket = null
+        oldWs?.cancel()
         _state.value = ConnectionState.Connecting
 
         val request = runCatching {

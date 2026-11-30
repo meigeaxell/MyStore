@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -102,7 +102,11 @@ class ExchangePage(QWidget):
         self.old_imei_input.setPlaceholderText("Köne enjamyň IMEI 1 belgisini giriziň ýa-da skanirläň *")
         self.old_imei_input.setMinimumHeight(38)
         self.old_imei_input.returnPressed.connect(self._check_incoming_imei)
-        self.old_imei_input.textChanged.connect(self._on_old_imei_edited)
+        self._imei_debounce = QTimer(self)
+        self._imei_debounce.setSingleShot(True)
+        self._imei_debounce.setInterval(220)
+        self._imei_debounce.timeout.connect(self._on_old_imei_edited)
+        self.old_imei_input.textChanged.connect(lambda _t: self._imei_debounce.start())
 
         check_btn = make_button("IMEI-ni bazada barla", "primary")
         check_btn.setMinimumHeight(38)
@@ -433,7 +437,7 @@ class ExchangePage(QWidget):
             self.selected_replacement = {
                 "product_id": item["product_id"],
                 "product_name": item["product_name"],
-                "sku": item["sku"],
+                "sku": item.get("sku", ""),
                 "stock_item_id": item["stock_item_id"],
                 "imei": item["imei"],
                 "condition": item["condition"],

@@ -11,7 +11,6 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
-    Signal,
 )
 from PySide6.QtGui import (
     QBrush,
@@ -684,8 +683,6 @@ class SlidingSidebar(QFrame):
     - expanded: всегда закреплён раскрытым (248px);
     - collapsed: всегда компактный (72px, без раскрытия при наведении).
     """
-
-    modeChanged = Signal(str)
 
     def __init__(
         self,

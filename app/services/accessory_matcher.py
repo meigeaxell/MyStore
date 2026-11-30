@@ -652,20 +652,9 @@ def _cosine_similarity(c1: Counter[str], c2: Counter[str]) -> float:
 
 
 def _levenshtein(a: str, b: str) -> int:
-    if a == b:
-        return 0
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        curr = [i]
-        for j, cb in enumerate(b, 1):
-            cost = 0 if ca == cb else 1
-            curr.append(min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost))
-        prev = curr
-    return prev[-1]
+    from rapidfuzz.distance import Levenshtein
+
+    return int(Levenshtein.distance(a, b))
 
 
 def _detect_brand(norm_text: str, catalog_brands: list[str]) -> str:
@@ -1048,7 +1037,13 @@ def match_accessory_text(
     cat_map = {c.id: c.name for c in categories}
 
     all_active_products = session.scalars(
-        select(Product).where(Product.is_active.is_(True)).order_by(Product.name)
+        select(Product)
+        .where(
+            Product.is_active.is_(True),
+            Product.is_phone_unit.is_(False),
+            Product.is_service.is_(False),
+        )
+        .order_by(Product.name)
     ).all()
 
     glossary_by_pid = ensure_brand_glossaries_synced(session, all_active_products, cat_map)

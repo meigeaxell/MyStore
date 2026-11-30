@@ -73,28 +73,6 @@ object LuhnValidator {
     }
 
     /**
-     * Извлекает валидные 15-значные IMEI (прошедшие Luhn) из распознанного OCR-текста.
-     */
-    fun extractValidImeisFromOcr(text: String): List<String> {
-        val found = LinkedHashSet<String>()
-
-        imeiLineRegex.findAll(text).forEach { match ->
-            val digits = match.groupValues[1].filter { it.isDigit() }
-            if (digits.length == 15 && isValidImei(digits)) {
-                found.add(digits)
-            }
-        }
-
-        fifteenDigitsRegex.findAll(text).forEach { match ->
-            val candidate = match.groupValues[1]
-            if (isValidImei(candidate)) {
-                found.add(candidate)
-            }
-        }
-        return found.toList()
-    }
-
-    /**
      * Извлекает из OCR-текста коробки:
      * - валидные Luhn IMEI
      * - нечёткие 13–16-значные числовые кандидаты (если 1–2 цифры бликуют — для нечёткого поиска при продаже)

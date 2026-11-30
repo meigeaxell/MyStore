@@ -34,6 +34,11 @@ class UpdateService:
             names = [n.replace("\\", "/") for n in zf.namelist()]
 
         for name in names:
+            parts = Path(name).parts
+            if name.startswith("/") or ".." in parts or (len(name) >= 2 and name[1] == ":"):
+                return False, f"ZIP arhiwinde howply ýol tapyldy: {name}", ""
+
+        for name in names:
             if name.endswith("MobileStore.exe"):
                 prefix = name[: -len("MobileStore.exe")]
                 return True, "Windows täzeleme arhiwi tassyklandy (MobileStore.exe tapyldy).", prefix
@@ -71,10 +76,17 @@ class UpdateService:
 
         stage_root = Path(tempfile.mkdtemp(prefix="mobilestore_update_"))
         try:
+            stage_resolved = stage_root.resolve()
             with zipfile.ZipFile(zip_path, "r") as zf:
+                for info in zf.infolist():
+                    member_dest = (stage_root / info.filename).resolve()
+                    if member_dest != stage_resolved and not member_dest.is_relative_to(stage_resolved):
+                        raise ValueError(f"ZIP arhiwinde howply ýol tapyldy: {info.filename}")
                 zf.extractall(stage_root)
 
-            src_dir = (stage_root / prefix).resolve() if prefix else stage_root.resolve()
+            src_dir = (stage_root / prefix).resolve() if prefix else stage_resolved
+            if src_dir != stage_resolved and not src_dir.is_relative_to(stage_resolved):
+                raise ValueError("ZIP arhiwinde nädogry katalog ýoly.")
             if not (src_dir / "MobileStore.exe").exists():
                 shutil.rmtree(stage_root, ignore_errors=True)
                 return False, "Açylan arhiwde MobileStore.exe tapylmady."
@@ -86,6 +98,17 @@ class UpdateService:
                     shutil.rmtree(p_dir, ignore_errors=True)
 
             target_dir = PROJECT_ROOT.resolve()
+            unsafe_chars = set('&|^<>!"\r\n')
+            for p_check in (src_dir, target_dir, stage_root):
+                if any(ch in str(p_check) for ch in unsafe_chars):
+                    raise ValueError(f"Täzeleme ýolunda rugsat edilmeýän nyşan bar: {p_check}")
+
+            def _bat_escape(p: Path) -> str:
+                return str(p).replace("%", "%%")
+
+            src_bat = _bat_escape(src_dir)
+            tgt_bat = _bat_escape(target_dir)
+            stg_bat = _bat_escape(stage_root)
             pid = os.getpid()
             bat_path = stage_root / "apply_update.bat"
             bat_content = (
@@ -93,16 +116,15 @@ class UpdateService:
                 "chcp 65001 >nul\r\n"
                 "echo MobileStore tazelenyar, garashyn...\r\n"
                 ":waitloop\r\n"
-                f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
+                f'tasklist /FI "PID eq {pid}" /NH /FO CSV 2>nul | find ",\\"{pid}\\"," >nul\r\n'
                 "if not errorlevel 1 (\r\n"
                 "    timeout /t 1 /nobreak >nul\r\n"
                 "    goto waitloop\r\n"
                 ")\r\n"
                 "timeout /t 1 /nobreak >nul\r\n"
-                f'if exist "{target_dir}\\_internal" rmdir /S /Q "{target_dir}\\_internal"\r\n'
-                f'robocopy "{src_dir}" "{target_dir}" /E /XD data backups /NFL /NDL /NJH /NJS >nul\r\n'
-                f'start "" "{target_dir}\\MobileStore.exe"\r\n'
-                f'rmdir /S /Q "{stage_root}"\r\n'
+                f'robocopy "{src_bat}" "{tgt_bat}" /MIR /XD data backups /NFL /NDL /NJH /NJS >nul\r\n'
+                f'start "" "{tgt_bat}\\MobileStore.exe"\r\n'
+                f'rmdir /S /Q "{stg_bat}"\r\n'
             )
             bat_path.write_text(bat_content, encoding="utf-8")
 

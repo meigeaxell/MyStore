@@ -17,27 +17,24 @@ python -m pip install -r requirements.txt
 alembic upgrade head
 
 # Launch the application
-python -m app.ui.run_preview
-# or
 python -m app.main
 ```
 
-### Code Quality Check
+### Code Quality & Tests
 ```bash
-ruff check app
+ruff check app tests
+QT_QPA_PLATFORM=offscreen pytest -q
 ```
 
 ---
 
 ## 2. Implemented Modules & Architecture
 
-1. **Главная панель (`DashboardPage`)**:
-   - Live USD and TMT cash balances, monthly gross profit (historical COGS), today's & monthly sales revenue, monthly purchases, 4-category debt summary, inventory breakdown (New phones, Used phones, Accessories), low-stock alerts, and recent operations log.
-2. **Каталог товаров (`CatalogPage`, `ProductDialog`, `CategoryManagementDialog`)**:
-   - Product and category management with auto-generated SKUs (`PRD_000001`), minimum stock thresholds, and safe deactivation checks.
-3. **Склад (`StockPage`, `StockItemDialog`)**:
-   - Quantitative stock control, low-stock and out-of-stock indicators, individual IMEI device management (`imei1`, `imei2`, `serial_number`, `condition`, historical cost basis), and direct access to Product & IMEI movement histories.
-4. **Закупки (`PurchasePage`, `PurchaseDialog`, `PurchaseDetailsDialog`, `ImeiEntryDialog`)**:
+1. **Главная панель (`NewDashboardPage`)**:
+   - Live USD and TMT cash balances, monthly sales, profit (with optional IMEI/piece split), purchases, operating expenses KPI, Simurg & supplier summary, calendar/bar timeline chart, Top-5 profit, stock runway, slow stock, and customizable monthly goals.
+2. **Товары и склад (`StockPage`, `ProductDialog`, `CategoryManagementDialog`)**:
+   - Unified catalog and quantitative/IMEI stock control with auto-generated SKUs (`PRD_000001`), minimum stock thresholds, bulk operations, full-text FTS5 search, and product/IMEI movement histories.
+3. **Закупки (`PurchasePage`, `PurchaseDetailsDialog`, `ImeiEntryDialog`)**:
    - Multi-item purchases in USD or TMT with manual exchange rates (`1 USD = X TMT`), optional IMEI intake during purchase, mixed-currency initial and partial supplier payments, purchase cancellation with stock verification, and supplier refund tracking.
 5. **Продажи и касса (`SalesPage`, `SaleDetailsDialog`)**:
    - POS search by IMEI (with automatic RU/EN keyboard layout translation), SKU, or product name.

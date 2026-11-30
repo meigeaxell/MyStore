@@ -105,10 +105,10 @@ def get_low_stock_products():
         return session.scalars(statement).all()
 
 
-def get_low_stock_products_detailed() -> list[dict]:
+def get_low_stock_products_detailed(session: Session | None = None) -> list[dict]:
     """Возвращает подробный список товаров с низким остатком (с категорией, брендом и моделью)."""
-    with SessionLocal() as session:
-        rows = session.execute(
+    def _run(sess: Session) -> list[dict]:
+        rows = sess.execute(
             select(Product, Category.name)
             .outerjoin(Category, Product.category_id == Category.id)
             .where(
@@ -136,6 +136,11 @@ def get_low_stock_products_detailed() -> list[dict]:
                 "deficit": max(0, min_qty - qty),
             })
         return result
+
+    if session is not None:
+        return _run(session)
+    with SessionLocal() as owned:
+        return _run(owned)
 
 
 def list_categories(active_only: bool = False) -> list[Category]:
@@ -327,13 +332,12 @@ def list_products_inventory(include_archived: bool = False) -> tuple[list[dict],
 
             unit_cost = Decimal("0.00")
             cost_currency = ""
-            # Приоритет: 1) последний in_stock IMEI с ценой, 2) последняя закупка, 3) базовая цена из карточки
+            # Приоритет (единый с SalesService и DashboardService):
+            # 1) последний in_stock IMEI с ценой, 2) базовая цена из карточки, 3) последняя закупка
             priced_imei = next((i for i in reversed(in_stock_items) if i.unit_cost is not None and Decimal(str(i.unit_cost)) > 0), None)
             if priced_imei is not None:
                 unit_cost = Decimal(str(priced_imei.unit_cost))
                 cost_currency = (priced_imei.cost_currency or "USD").strip().upper()
-            elif product.id in latest_purchase_cost:
-                unit_cost, cost_currency = latest_purchase_cost[product.id]
             else:
                 dc_entry = default_costs_map.get(str(product.id))
                 if isinstance(dc_entry, dict) and "unit_cost" in dc_entry:
@@ -344,6 +348,8 @@ def list_products_inventory(include_archived: bool = False) -> tuple[list[dict],
                         if c_val > 0:
                             unit_cost = c_val
                             cost_currency = str(dc_entry.get("currency", "USD")).strip().upper()
+                if unit_cost <= 0 and product.id in latest_purchase_cost:
+                    unit_cost, cost_currency = latest_purchase_cost[product.id]
 
             cost_display = f"{unit_cost:,.2f} {cost_currency}" if unit_cost > 0 and cost_currency else "—"
 
@@ -651,6 +657,10 @@ def deactivate_product(product_id: int, force: bool = True) -> None:
                     "Ilki olary satmaly ýa-da hasapdan çykarmaly."
                 )
         product.is_active = False
+        session.flush()
+        from app.services.search_engine import sync_product_fts
+
+        sync_product_fts(session, product)
 
 
 def restore_product(product_id: int) -> None:
@@ -660,6 +670,10 @@ def restore_product(product_id: int) -> None:
         if product is None:
             raise ValueError("Haryt tapylmady.")
         product.is_active = True
+        session.flush()
+        from app.services.search_engine import sync_product_fts
+
+        sync_product_fts(session, product)
 
 
 def find_stock_item_by_imei(imei: str) -> dict | None:
@@ -793,6 +807,9 @@ def register_stock_item(
             )
 
         session.flush()
+        from app.services.search_engine import sync_product_fts
+
+        sync_product_fts(session, product)
         session.refresh(stock_item)
         return stock_item
 
@@ -911,6 +928,9 @@ def update_stock_item(
                 target_product.stock_quantity = max(target_product.stock_quantity + 1, in_stock_cnt)
 
         session.flush()
+        from app.services.search_engine import sync_product_fts
+
+        sync_product_fts(session, target_product)
         session.refresh(stock_item)
         return stock_item
 
@@ -1173,6 +1193,9 @@ def register_standalone_phone(
             session.flush()
             session.refresh(st)
         if prod is not None:
+            from app.services.search_engine import sync_product_fts
+
+            sync_product_fts(session, prod)
             session.refresh(prod)
         return prod, st
 
@@ -1293,6 +1316,10 @@ def update_standalone_phone(
             prod.stock_quantity = max(in_stock_cnt, 0)
 
         session.flush()
+        if prod is not None:
+            from app.services.search_engine import sync_product_fts
+
+            sync_product_fts(session, prod)
         session.refresh(stock_item)
         return stock_item
 
@@ -1302,6 +1329,9 @@ def update_standalone_phone(
 
 def list_services(include_inactive: bool = False) -> list[dict]:
     """Возвращает список бесштучных услуг (Product.is_service == True)."""
+    import contextlib
+    import json
+
     with SessionLocal() as session:
         stmt = (
             select(Product)
@@ -1311,19 +1341,44 @@ def list_services(include_inactive: bool = False) -> list[dict]:
         if not include_inactive:
             stmt = stmt.where(Product.is_active.is_(True))
         prods = session.scalars(stmt).all()
+
+        from app.models.settings import Setting
+
+        def _load_json_map(key: str) -> dict:
+            row = session.scalar(select(Setting).where(Setting.key == key))
+            if row and row.value:
+                with contextlib.suppress(ValueError, TypeError):
+                    parsed = json.loads(row.value)
+                    if isinstance(parsed, dict):
+                        return parsed
+            return {}
+
+        prices_map = _load_json_map("service_default_prices")
+        costs_map = _load_json_map("product_default_costs")
+
         result: list[dict] = []
         for p in prods:
-            price_info = SettingsService.get_service_default_price(p.id, session=session)
-            cost_info = SettingsService.get_product_default_cost(p.id, session=session)
+            pe = prices_map.get(str(p.id))
+            ce = costs_map.get(str(p.id))
+            p_val, p_cur = Decimal("0.00"), "TMT"
+            if isinstance(pe, dict) and "unit_price" in pe:
+                with contextlib.suppress(InvalidOperation, ValueError, TypeError):
+                    p_val = Decimal(str(pe["unit_price"])).quantize(Decimal("0.01"))
+                    p_cur = str(pe.get("currency", "TMT")).strip().upper() or "TMT"
+            c_val, c_cur = Decimal("0.00"), "TMT"
+            if isinstance(ce, dict) and "unit_cost" in ce:
+                with contextlib.suppress(InvalidOperation, ValueError, TypeError):
+                    c_val = Decimal(str(ce["unit_cost"])).quantize(Decimal("0.01"))
+                    c_cur = str(ce.get("currency", "TMT")).strip().upper() or "TMT"
             result.append({
                 "id": p.id,
                 "sku": p.sku,
                 "name": p.name,
                 "description": p.specification or "",
-                "default_price": price_info[0] if price_info else Decimal("0.00"),
-                "price_currency": price_info[1] if price_info else "TMT",
-                "default_cost": cost_info[0] if cost_info else Decimal("0.00"),
-                "cost_currency": cost_info[1] if cost_info else "TMT",
+                "default_price": p_val,
+                "price_currency": p_cur,
+                "default_cost": c_val,
+                "cost_currency": c_cur,
                 "is_active": bool(p.is_active),
             })
         return result
@@ -1410,6 +1465,9 @@ def set_service_active(service_id: int, active: bool) -> None:
             raise ValueError("Serwis hyzmaty tapylmady.")
         prod.is_active = bool(active)
         session.flush()
+        from app.services.search_engine import sync_product_fts
+
+        sync_product_fts(session, prod)
 
 
 # ── Массовые операции для группового управления складом ──────────────────
@@ -1433,11 +1491,15 @@ def bulk_update_products_category(product_ids: list[int], new_category_id: int) 
                 Product.is_service.is_(False),
             )
         ).all()
+        from app.services.search_engine import sync_product_fts
+
         updated = 0
         for p in prods:
             p.category_id = cat.id
             updated += 1
         session.flush()
+        for p in prods:
+            sync_product_fts(session, p)
         return updated
 
 
@@ -1484,9 +1546,30 @@ def bulk_update_products_cost(
                 Product.is_service.is_(False),
             )
         ).all()
-        for p in prods:
-            SettingsService.set_product_default_cost(p.id, cost_dec, curr, session=session)
-        session.flush()
+        if prods:
+            import contextlib
+            import json
+
+            from app.models.settings import Setting
+
+            row = session.scalar(select(Setting).where(Setting.key == "product_default_costs"))
+            data: dict = {}
+            if row and row.value:
+                with contextlib.suppress(ValueError, TypeError):
+                    parsed = json.loads(row.value)
+                    if isinstance(parsed, dict):
+                        data = parsed
+            for p in prods:
+                if cost_dec <= Decimal("0.00"):
+                    data.pop(str(p.id), None)
+                else:
+                    data[str(p.id)] = {"unit_cost": f"{cost_dec:.2f}", "currency": curr}
+            serialized = json.dumps(data, ensure_ascii=False)
+            if row is None:
+                session.add(Setting(key="product_default_costs", value=serialized))
+            else:
+                row.value = serialized
+            session.flush()
         return len(prods)
 
 
@@ -1496,14 +1579,18 @@ def bulk_set_products_active(product_ids: list[int], active: bool) -> int:
     if not clean_ids:
         return 0
     with SessionLocal() as session, session.begin():
+        from app.services.search_engine import sync_product_fts
+
         prods = session.scalars(
             select(Product).where(Product.id.in_(clean_ids), Product.is_service.is_(False))
         ).all()
-        changed = 0
+        changed_prods: list[Product] = []
         for p in prods:
             if not active and p.stock_quantity > 0:
                 continue
             p.is_active = bool(active)
-            changed += 1
+            changed_prods.append(p)
         session.flush()
-        return changed
+        for p in changed_prods:
+            sync_product_fts(session, p)
+        return len(changed_prods)

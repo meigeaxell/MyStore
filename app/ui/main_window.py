@@ -24,7 +24,6 @@ from app.services.mobile_ws_server import MobileWebSocketServer
 from app.services.settings_service import SettingsService
 from app.ui import theme
 from app.ui.dashboard.page import NewDashboardPage
-from app.ui.dashboard_page import DashboardPage
 from app.ui.exchange_page import ExchangePage
 from app.ui.finance_page import FinancePage
 from app.ui.incoming_queue_page import IncomingQueuePage
@@ -93,23 +92,6 @@ class _SearchEscapeFilter(QObject):
         return False
 
 
-class PlaceholderPage(QWidget):
-    def __init__(self, title: str) -> None:
-        super().__init__()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
-
-        head = QLabel(title)
-        head.setObjectName("pageTitle")
-
-        note = QLabel("Bölüm taýýarlanýar")
-        note.setObjectName("mutedText")
-
-        layout.addWidget(head)
-        layout.addWidget(note)
-        layout.addStretch()
-
-
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -140,7 +122,6 @@ class MainWindow(QMainWindow):
 
         # Боковой сайдбар с 3 режимами (hover / expanded / collapsed)
         self.sidebar = self._build_sidebar()
-        self.sidebar.modeChanged.connect(lambda m: self.apply_sidebar_mode(m, persist=True))
         self.apply_sidebar_mode(SettingsService.get_sidebar_mode(), persist=False)
 
         self.mobile_server = MobileWebSocketServer(
@@ -148,7 +129,7 @@ class MainWindow(QMainWindow):
             is_imei_in_cart_callback=self._is_imei_in_cart,
             parent=self,
         )
-        self.dashboard_page: DashboardPage | NewDashboardPage | None = None
+        self.dashboard_page: NewDashboardPage | None = None
         self.stock_page: StockPage | None = None
         self.purchase_page: PurchasePage | None = None
         self.incoming_queue_page: IncomingQueuePage | None = None
@@ -217,12 +198,16 @@ class MainWindow(QMainWindow):
         except (ValueError, TypeError):
             pass
 
+    def _hide_all_search_popups(self) -> None:
+        for page in (getattr(self, "sales_page", None), getattr(self, "purchase_page", None)):
+            if page is not None and hasattr(page, "_hide_live_search_popup"):
+                page._hide_live_search_popup()
+
     def closeEvent(self, event) -> None:
         app_inst = QApplication.instance()
         if app_inst is not None and hasattr(self, "_search_esc_filter"):
             app_inst.removeEventFilter(self._search_esc_filter)
-        if self.sales_page is not None:
-            self.sales_page._hide_live_search_popup()
+        self._hide_all_search_popups()
         self.mobile_server.stop()
         qs = QSettings("MobileStore", "MobileStore")
         qs.setValue("main_window/geometry", self.saveGeometry())
@@ -230,21 +215,16 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def changeEvent(self, event) -> None:
-        if (
-            event.type() == QEvent.Type.WindowDeactivate
-            and getattr(self, "sales_page", None) is not None
-        ):
-            self.sales_page._hide_live_search_popup()
+        if event.type() == QEvent.Type.WindowDeactivate:
+            self._hide_all_search_popups()
         super().changeEvent(event)
 
     def moveEvent(self, event) -> None:
-        if getattr(self, "sales_page", None) is not None:
-            self.sales_page._hide_live_search_popup()
+        self._hide_all_search_popups()
         super().moveEvent(event)
 
     def resizeEvent(self, event) -> None:
-        if getattr(self, "sales_page", None) is not None:
-            self.sales_page._hide_live_search_popup()
+        self._hide_all_search_popups()
         super().resizeEvent(event)
         if getattr(self, "sidebar", None) is not None:
             self.sidebar.sync_geometry()
@@ -263,11 +243,7 @@ class MainWindow(QMainWindow):
             name = button.property("title")
 
             if name in ("MobileStore", "Esasy panel"):
-                page = (
-                    NewDashboardPage()
-                    if SettingsService.get_use_new_dashboard()
-                    else DashboardPage()
-                )
+                page = NewDashboardPage()
                 page.navigateRequested.connect(self.navigate_to_title)
                 self.dashboard_page = page
             elif name == "Harytlar we sklad":
@@ -296,7 +272,7 @@ class MainWindow(QMainWindow):
                 page = SettingsPage(mobile_server=self.mobile_server)
                 self.settings_page = page
             else:
-                page = PlaceholderPage(name)
+                continue
 
             self.pages.addWidget(page)
             button.clicked.connect(
@@ -351,7 +327,10 @@ class MainWindow(QMainWindow):
         if widget is None or widget is self.settings_page:
             return
         if hasattr(widget, "refresh_data"):
-            widget.refresh_data()
+            try:
+                widget.refresh_data(force=True)
+            except TypeError:
+                widget.refresh_data()
         elif hasattr(widget, "_load_data"):
             widget._load_data()
         self.statusBar().showMessage(
@@ -403,7 +382,10 @@ class MainWindow(QMainWindow):
             if page is None:
                 continue
             if hasattr(page, "refresh_data"):
-                page.refresh_data()
+                try:
+                    page.refresh_data(force=True)
+                except TypeError:
+                    page.refresh_data()
             elif hasattr(page, "_load_data"):
                 page._load_data()
         self._update_incoming_queue_badge()
@@ -418,7 +400,10 @@ class MainWindow(QMainWindow):
             self.nav_buttons[index].setChecked(True)
         widget = self.pages.widget(index)
         if hasattr(widget, "refresh_data"):
-            widget.refresh_data()
+            try:
+                widget.refresh_data(force=True)
+            except TypeError:
+                widget.refresh_data()
         elif hasattr(widget, "_load_data"):
             widget._load_data()
 
@@ -467,7 +452,10 @@ class MainWindow(QMainWindow):
     def _refresh_current_page(self) -> None:
         widget = self.pages.currentWidget()
         if hasattr(widget, "refresh_data"):
-            widget.refresh_data()
+            try:
+                widget.refresh_data(force=True)
+            except TypeError:
+                widget.refresh_data()
         elif hasattr(widget, "_load_data"):
             widget._load_data()
         self._update_status_bar_meta()
@@ -529,29 +517,6 @@ class MainWindow(QMainWindow):
                 self.settings_page, "sync_sidebar_mode_combo"
             ):
                 self.settings_page.sync_sidebar_mode_combo(clean)
-
-    def apply_dashboard_mode(self, use_new: bool) -> None:
-        """Переключает старую и новую главную панель на лету без перезапуска."""
-        if self.pages.count() == 0:
-            return
-        cur_w = self.pages.widget(0)
-        is_currently_new = isinstance(cur_w, NewDashboardPage)
-        if bool(use_new) == is_currently_new:
-            if hasattr(cur_w, "refresh_data"):
-                cur_w.refresh_data()
-            return
-        was_active = self.pages.currentIndex() == 0
-        self.pages.removeWidget(cur_w)
-        if cur_w is not None:
-            cur_w.deleteLater()
-        new_page: DashboardPage | NewDashboardPage = (
-            NewDashboardPage() if use_new else DashboardPage()
-        )
-        new_page.navigateRequested.connect(self.navigate_to_title)
-        self.dashboard_page = new_page
-        self.pages.insertWidget(0, new_page)
-        if was_active:
-            self.pages.setCurrentIndex(0)
 
     def _build_sidebar(self) -> SlidingSidebar:
         sidebar = SlidingSidebar(

@@ -348,6 +348,7 @@ class QrCodeWidget(QWidget):
         super().__init__(parent)
         self._matrix: list[list[int]] = []
         self._payload = ""
+        self._error = ""
         self.setFixedSize(size_px, size_px)
 
     def set_payload(self, payload: str) -> None:
@@ -355,10 +356,12 @@ class QrCodeWidget(QWidget):
         if text == self._payload and self._matrix:
             return
         self._payload = text
+        self._error = ""
         try:
             self._matrix = encode_qr_matrix(text) if text else []
-        except ValueError:
+        except ValueError as err:
             self._matrix = []
+            self._error = str(err)
         self.update()
 
     def paintEvent(self, _event) -> None:
@@ -367,6 +370,13 @@ class QrCodeWidget(QWidget):
         p.fillRect(self.rect(), QColor("#FFFFFF"))
 
         if not self._matrix:
+            if self._error:
+                p.setPen(QColor("#B42318"))
+                p.drawText(
+                    self.rect().adjusted(8, 8, -8, -8),
+                    Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                    "QR maglumat gaty uzyn",
+                )
             p.end()
             return
 

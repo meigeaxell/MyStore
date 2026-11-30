@@ -1,8 +1,13 @@
 package com.mobilestore.scanner.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -112,9 +117,25 @@ fun SettingsScreen(vm: ScannerViewModel) {
             )
         }
 
+        val cameraPermLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            if (granted) showQrDialog = true
+        }
+
         // Быстрое подключение в 1 скан QR-кода с экрана ПК
         Button(
-            onClick = { showQrDialog = true },
+            onClick = {
+                val hasCam = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasCam) {
+                    showQrDialog = true
+                } else {
+                    cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                }
+            },
             colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) {

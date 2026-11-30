@@ -77,7 +77,6 @@ DEFAULT_SEARCH_SYNONYMS: tuple[tuple[str, str], ...] = (
 )
 
 # In-memory кэш синонимов и FTS-готовности (инвалидируется при правках)
-_SYNONYM_GROUPS_CACHE: list[tuple[str, list[str]]] | None = None
 _TOKEN_SYNONYMS_CACHE: dict[str, set[str]] | None = None
 _PHRASE_EXPANSIONS_CACHE: dict[str, list[str]] | None = None
 _FTS_READY_ENGINES: set[int] = set()
@@ -101,10 +100,13 @@ def normalize_layout_variant(raw: str | None) -> str:
 
 
 def invalidate_synonym_cache() -> None:
-    global _SYNONYM_GROUPS_CACHE, _TOKEN_SYNONYMS_CACHE, _PHRASE_EXPANSIONS_CACHE
-    _SYNONYM_GROUPS_CACHE = None
+    global _TOKEN_SYNONYMS_CACHE, _PHRASE_EXPANSIONS_CACHE
     _TOKEN_SYNONYMS_CACHE = None
     _PHRASE_EXPANSIONS_CACHE = None
+
+
+def reset_fts_engine_cache() -> None:
+    _FTS_READY_ENGINES.clear()
 
 
 def ensure_default_synonyms(session: Session | None = None) -> None:
@@ -132,7 +134,7 @@ def ensure_default_synonyms(session: Session | None = None) -> None:
 
 def _load_synonym_maps(session: Session | None = None) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
     """Возвращает (однословные двунаправленные синонимы, многословные раскрытия сокращений)."""
-    global _SYNONYM_GROUPS_CACHE, _TOKEN_SYNONYMS_CACHE, _PHRASE_EXPANSIONS_CACHE
+    global _TOKEN_SYNONYMS_CACHE, _PHRASE_EXPANSIONS_CACHE
     if _TOKEN_SYNONYMS_CACHE is not None and _PHRASE_EXPANSIONS_CACHE is not None:
         return _TOKEN_SYNONYMS_CACHE, _PHRASE_EXPANSIONS_CACHE
 
@@ -156,7 +158,6 @@ def _load_synonym_maps(session: Session | None = None) -> tuple[dict[str, set[st
 
     token_map: dict[str, set[str]] = {}
     phrase_map: dict[str, list[str]] = {}
-    groups: list[tuple[str, list[str]]] = []
 
     for raw_term, raw_exp in rows:
         t_norm = normalize_text(raw_term)
@@ -164,7 +165,6 @@ def _load_synonym_maps(session: Session | None = None) -> tuple[dict[str, set[st
             continue
         parts = [normalize_text(p) for p in raw_exp.split(",")]
         parts = [p for p in parts if p]
-        groups.append((t_norm, parts))
 
         single_tokens = {t_norm} if " " not in t_norm else set()
         for p in parts:
@@ -177,7 +177,6 @@ def _load_synonym_maps(session: Session | None = None) -> tuple[dict[str, set[st
             for tok in single_tokens:
                 token_map.setdefault(tok, set()).update(single_tokens)
 
-    _SYNONYM_GROUPS_CACHE = groups
     _TOKEN_SYNONYMS_CACHE = token_map
     _PHRASE_EXPANSIONS_CACHE = phrase_map
     return token_map, phrase_map
@@ -538,6 +537,7 @@ def search_products(
             raw,
             category_id=category_id,
             in_stock_only=False,
+            include_services=include_services,
             limit=1,
             enable_fuzzy=True,
         ) if in_stock_only else None

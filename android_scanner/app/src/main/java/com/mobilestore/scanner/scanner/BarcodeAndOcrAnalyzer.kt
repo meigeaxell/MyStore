@@ -71,7 +71,7 @@ class BarcodeAndOcrAnalyzer(
     private val previewSizeProvider: () -> Pair<Int, Int> = { 0 to 0 },
     private val boxWidthFraction: Float = SCAN_BOX_WIDTH_FRACTION,
     private val boxHeightFraction: Float = SCAN_BOX_HEIGHT_FRACTION,
-    private val burstWindowMs: Long = 650L,
+    @Volatile var burstWindowMs: Long = 650L,
     private val cooldownMsProvider: () -> Long,
     private val onCooldownStarted: (cooldownUntilMs: Long) -> Unit,
     private val onBurstProgress: (String?) -> Unit,
@@ -110,6 +110,7 @@ class BarcodeAndOcrAnalyzer(
     private var lastEmittedAt: Long = 0L
 
     // Буфер короткой серии кадров для сбора всех полей с одной наклейки коробки
+    private val burstLock = Any()
     private var burstStartedAt: Long = 0L
     private val burstImeis = LinkedHashSet<String>()
     private var burstSerial: String? = null
@@ -141,16 +142,18 @@ class BarcodeAndOcrAnalyzer(
     }
 
     private fun resetBurst() {
-        burstStartedAt = 0L
-        burstImeis.clear()
-        burstSerial = null
-        burstProductBarcode = null
-        burstAllCodes.clear()
-        burstHadBarcode = false
-        burstHadQr = false
-        burstHadOcr = false
-        lastOcrCandidate = ""
-        ocrConsensusCount = 0
+        synchronized(burstLock) {
+            burstStartedAt = 0L
+            burstImeis.clear()
+            burstSerial = null
+            burstProductBarcode = null
+            burstAllCodes.clear()
+            burstHadBarcode = false
+            burstHadQr = false
+            burstHadOcr = false
+            lastOcrCandidate = ""
+            ocrConsensusCount = 0
+        }
         onBurstProgress(null)
     }
 
@@ -160,7 +163,8 @@ class BarcodeAndOcrAnalyzer(
         val wantsBoxCapture = pendingBoxCaptureFrames.get() > 0
 
         if (!wantsBoxCapture && (isPaused() || now < globalCooldownUntilMs.get())) {
-            if (burstStartedAt > 0L) resetBurst()
+            val hasBurst = synchronized(burstLock) { burstStartedAt > 0L }
+            if (hasBurst) resetBurst()
             imageProxy.close()
             return
         }
@@ -235,13 +239,18 @@ class BarcodeAndOcrAnalyzer(
                     .filter { !it.rawValue.isNullOrBlank() && isInsideRoi(it.boundingBox, roiRect) }
                     .sortedBy { it.boundingBox?.top ?: Int.MAX_VALUE }
 
-                for (bc in sortedBarcodes) {
-                    ingestBarcode(bc)
+                synchronized(burstLock) {
+                    for (bc in sortedBarcodes) {
+                        ingestBarcode(bc)
+                    }
                 }
 
+                val (hasActiveBurstNow, needsMoreFields) = synchronized(burstLock) {
+                    (burstStartedAt > 0L) to (burstImeis.size < 2 || burstSerial == null)
+                }
                 val shouldRunOcr = enableOcr() && (
                     // Если идёт сбор наклейки и ещё не собрали все 3 поля — запускаем OCR
-                    (burstStartedAt > 0L && (burstImeis.size < 2 || burstSerial == null) && frameCounter % 2L == 0L) ||
+                    (hasActiveBurstNow && needsMoreFields && frameCounter % 2L == 0L) ||
                         // Если штрихкоды не видны — запускаем OCR на каждом 3-м кадре
                         (sortedBarcodes.isEmpty() && frameCounter % 3L == 0L)
                     )
@@ -251,7 +260,9 @@ class BarcodeAndOcrAnalyzer(
                         .addOnSuccessListener { visionText ->
                             val roiText = extractTextInsideRoi(visionText, roiRect)
                             if (roiText.isNotBlank()) {
-                                ingestOcrText(roiText, hasActiveBurst = burstStartedAt > 0L)
+                                synchronized(burstLock) {
+                                    ingestOcrText(roiText, hasActiveBurst = burstStartedAt > 0L)
+                                }
                             }
                             maybeEmitBurst()
                         }
@@ -435,42 +446,62 @@ class BarcodeAndOcrAnalyzer(
     }
 
     private fun maybeEmitBurst() {
-        if (burstStartedAt == 0L || burstAllCodes.isEmpty()) return
+        var progressLabel: String? = null
+        val bundle: ScanBundle? = synchronized(burstLock) {
+            if (burstStartedAt == 0L || burstAllCodes.isEmpty()) return@synchronized null
 
-        val now = System.currentTimeMillis()
-        val elapsed = now - burstStartedAt
-        val hasCompletePhoneLabel = burstImeis.size >= 2 && burstSerial != null
+            val now = System.currentTimeMillis()
+            val elapsed = now - burstStartedAt
+            val hasCompletePhoneLabel = burstImeis.size >= 2 && burstSerial != null
 
-        // Показываем живой прогресс сбора наклейки
-        if (!hasCompletePhoneLabel && elapsed < burstWindowMs) {
-            val found = buildList {
-                if (burstImeis.isNotEmpty()) add("IMEI1")
-                if (burstImeis.size >= 2) add("IMEI2")
-                if (burstSerial != null) add("S/N")
-                if (burstProductBarcode != null) add("Ştrihkod")
+            // Показываем живой прогресс сбора наклейки
+            if (!hasCompletePhoneLabel && elapsed < burstWindowMs) {
+                val found = buildList {
+                    if (burstImeis.isNotEmpty()) add("IMEI1")
+                    if (burstImeis.size >= 2) add("IMEI2")
+                    if (burstSerial != null) add("S/N")
+                    if (burstProductBarcode != null) add("Ştrihkod")
+                }
+                if (found.isNotEmpty()) {
+                    progressLabel = "Okalýar: ${found.joinToString(" + ")}…"
+                }
+                return@synchronized null
             }
-            if (found.isNotEmpty()) {
-                onBurstProgress("Okalýar: ${found.joinToString(" + ")}…")
-            }
+
+            val imeiList = burstImeis.toList()
+            val out = ScanBundle(
+                imei1 = imeiList.getOrNull(0),
+                imei2 = imeiList.getOrNull(1),
+                serialNumber = burstSerial,
+                productBarcode = burstProductBarcode,
+                allCodes = burstAllCodes.toList(),
+                source = when {
+                    (burstImeis.size + (if (burstSerial != null) 1 else 0) + (if (burstProductBarcode != null) 1 else 0)) >= 2 -> "multi"
+                    burstHadQr -> "qr"
+                    burstHadBarcode -> "barcode"
+                    else -> "ocr"
+                },
+            )
+            burstStartedAt = 0L
+            burstImeis.clear()
+            burstSerial = null
+            burstProductBarcode = null
+            burstAllCodes.clear()
+            burstHadBarcode = false
+            burstHadQr = false
+            burstHadOcr = false
+            lastOcrCandidate = ""
+            ocrConsensusCount = 0
+            out
+        }
+        if (progressLabel != null) {
+            onBurstProgress(progressLabel)
             return
         }
-
-        val imeiList = burstImeis.toList()
-        val bundle = ScanBundle(
-            imei1 = imeiList.getOrNull(0),
-            imei2 = imeiList.getOrNull(1),
-            serialNumber = burstSerial,
-            productBarcode = burstProductBarcode,
-            allCodes = burstAllCodes.toList(),
-            source = when {
-                (burstImeis.size + (if (burstSerial != null) 1 else 0) + (if (burstProductBarcode != null) 1 else 0)) >= 2 -> "multi"
-                burstHadQr -> "qr"
-                burstHadBarcode -> "barcode"
-                else -> "ocr"
-            },
-        )
-        resetBurst()
-        emitWithCooldown(bundle)
+        if (bundle != null) {
+            onBurstProgress(null)
+            emitWithCooldown(bundle)
+        }
     }
 
     private fun finishFrame(imageProxy: ImageProxy) {

@@ -1,7 +1,7 @@
 
 from collections import defaultdict
 from datetime import datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -16,10 +16,16 @@ from app.models.purchase_item import PurchaseItem
 from app.models.purchase_payment import PurchasePayment
 from app.models.purchase_refund import PurchaseRefund
 from app.models.stock_item import StockItem
+from app.services.cash_service import (
+    _convert_currency as _convert_to_document_currency,
+)
+from app.services.cash_service import (
+    _decimal,
+    _money,
+    _validate_rate,
+)
 
 CURRENCIES = {"USD", "TMT"}
-CENT = Decimal("0.01")
-RATE_PRECISION = Decimal("0.0001")
 PERSONAL_SOURCE_LABEL = "Şahsy çeşme"
 
 
@@ -28,94 +34,24 @@ def is_personal_source_purchase(purchase: Purchase) -> bool:
     return not (purchase.supplier_name or "").strip()
 
 
-def _decimal(value: Any) -> Decimal:
-    """Преобразует значение в Decimal и проверяет корректность числа."""
-    try:
-        result = Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError) as exc:
-        raise ValueError("San bahasy nädogry.") from exc
-
-    if not result.is_finite():
-        raise ValueError("San gutarnykly bolmaly.")
-
-    return result
-
-
-def _money(value: Decimal) -> Decimal:
-    """Округляет денежную сумму до двух знаков."""
-    try:
-        return value.quantize(CENT, rounding=ROUND_HALF_UP)
-    except InvalidOperation as exc:
-        raise ValueError(
-            "Mukdar gaty uly ýa-da formaty nädogry."
-        ) from exc
-
-
 def _validate_currency(currency: str) -> str:
     """Проверяет и нормализует валюту."""
     if not isinstance(currency, str):
         raise TypeError("Walýuta tekst görnüşinde görkezilmeli.")
-
     currency = currency.strip().upper()
-
     if currency not in CURRENCIES:
         raise ValueError("Rugsat edilýän walýutalar: USD we TMT.")
-
     return currency
-
-
-def _validate_rate(value: Any) -> Decimal:
-    """Проверяет курс и приводит его к четырём знакам."""
-    rate = _decimal(value)
-
-    try:
-        rate = rate.quantize(RATE_PRECISION, rounding=ROUND_HALF_UP)
-    except InvalidOperation as exc:
-        raise ValueError("Kurs formaty nädogry.") from exc
-
-    if rate <= 0:
-        raise ValueError("Kurs noldan uly bolmaly.")
-
-    return rate
 
 
 def _positive_integer(value: Any, field_name: str) -> int:
     """Проверяет положительное целое число."""
     if isinstance(value, bool):
-        raise TypeError(
-            f"{field_name} položitel bitin san bolmaly."
-        )
-
+        raise TypeError(f"{field_name} položitel bitin san bolmaly.")
     number = _decimal(value)
-
     if number != number.to_integral_value() or number <= 0:
-        raise ValueError(
-            f"{field_name} položitel bitin san bolmaly."
-        )
-
+        raise ValueError(f"{field_name} položitel bitin san bolmaly.")
     return int(number)
-
-
-def _convert_to_document_currency(
-    amount: Decimal,
-    payment_currency: str,
-    document_currency: str,
-    exchange_rate: Decimal,
-) -> Decimal:
-    """Пересчитывает сумму в валюту документа.
-
-    Курс всегда выражен в TMT за 1 USD.
-    """
-    if payment_currency == document_currency:
-        return _money(amount)
-
-    if payment_currency == "TMT" and document_currency == "USD":
-        return _money(amount / exchange_rate)
-
-    if payment_currency == "USD" and document_currency == "TMT":
-        return _money(amount * exchange_rate)
-
-    raise ValueError("Walýutany hasaplap bolmady.")
 
 
 def _get_paid_amount(session: Session, purchase: Purchase) -> Decimal:
@@ -335,6 +271,10 @@ def create_purchase(
                 raise ValueError(
                     f"ID {product_id} bolan işjeň haryt tapylmady."
                 )
+            if getattr(product, "is_service", False):
+                raise ValueError(
+                    f"«{product.name}» serwis hyzmaty — ony alyş arkaly sklada geçirip bolmaýar."
+                )
 
             line_total = _money(unit_cost * quantity)
 
@@ -479,6 +419,33 @@ def add_purchase_payment(
     return payment_id
 
 
+def batch_purchase_paid_and_refunded(
+    session: Session,
+    purchases: list[Purchase],
+    chunk_size: int = 400,
+) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+    """Пакетно считает оплачено и возвращено по списку закупок за 2 SQL-запроса."""
+    paid_map: dict[int, Decimal] = {}
+    refunded_map: dict[int, Decimal] = {}
+    if not purchases:
+        return paid_map, refunded_map
+    pmap = {p.id: p for p in purchases}
+    pids = list(pmap.keys())
+
+    for i in range(0, len(pids), chunk_size):
+        chunk = pids[i : i + chunk_size]
+        for pay in session.scalars(select(PurchasePayment).where(PurchasePayment.purchase_id.in_(chunk))).all():
+            p = pmap[pay.purchase_id]
+            conv = _convert_to_document_currency(_decimal(pay.amount), pay.currency, p.currency, _validate_rate(pay.exchange_rate))
+            paid_map[pay.purchase_id] = _money(paid_map.get(pay.purchase_id, Decimal("0.00")) + conv)
+        for ref in session.scalars(select(PurchaseRefund).where(PurchaseRefund.purchase_id.in_(chunk))).all():
+            p = pmap[ref.purchase_id]
+            conv = _convert_to_document_currency(_decimal(ref.amount), ref.currency, p.currency, _validate_rate(ref.exchange_rate))
+            refunded_map[ref.purchase_id] = _money(refunded_map.get(ref.purchase_id, Decimal("0.00")) + conv)
+
+    return paid_map, refunded_map
+
+
 def get_purchase_balance(purchase_id: int) -> Decimal:
     """Возвращает долг магазина по активной закупке (0.00 для личных источников без поставщика)."""
     purchase_id = _positive_integer(purchase_id, "Alyş ID")
@@ -565,7 +532,10 @@ def cancel_purchase(
         for product_id, quantity in quantities.items():
             products[product_id].stock_quantity -= quantity
 
-        # Проверяем и удаляем связанные с закупкой IMEI-записи (или запрещаем отмену, если IMEI уже продан)
+        # Проверяем и удаляем (или переводим в cancelled при наличии истории) IMEI-записи закупки
+        from app.models.device_exchange import DeviceExchange
+        from app.models.sale_item import SaleItem
+
         linked_stock_items = session.scalars(
             select(StockItem).where(StockItem.purchase_id == purchase_id)
         ).all()
@@ -575,7 +545,21 @@ def cancel_purchase(
                     f"Alyşy ýatyryp bolmaýar: IMEI {s_item.imei1} bolan enjam "
                     "eýýäm satyldy ýa-da elýeterli däl."
                 )
-            session.delete(s_item)
+            has_sale_ref = session.scalar(
+                select(SaleItem.id).where(SaleItem.stock_item_id == s_item.id).limit(1)
+            )
+            has_ex_ref = session.scalar(
+                select(DeviceExchange.id)
+                .where(
+                    (DeviceExchange.old_stock_item_id == s_item.id)
+                    | (DeviceExchange.new_stock_item_id == s_item.id)
+                )
+                .limit(1)
+            )
+            if has_sale_ref is not None or has_ex_ref is not None:
+                s_item.status = "cancelled"
+            else:
+                session.delete(s_item)
 
         purchase.status = "cancelled"
         purchase.cancelled_at = cancelled_at

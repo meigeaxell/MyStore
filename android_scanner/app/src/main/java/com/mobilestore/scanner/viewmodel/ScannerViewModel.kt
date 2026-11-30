@@ -9,14 +9,11 @@ import com.mobilestore.scanner.data.ServerConfig
 import com.mobilestore.scanner.network.AccessoryOcrMatchResponse
 import com.mobilestore.scanner.network.CatalogListData
 import com.mobilestore.scanner.network.CatalogProductItem
-import com.mobilestore.scanner.network.CategoryItem
-import com.mobilestore.scanner.network.CategoryListData
 import com.mobilestore.scanner.network.ConnectionState
 import com.mobilestore.scanner.network.IncomingQueueCounts
 import com.mobilestore.scanner.network.IncomingQueuedData
 import com.mobilestore.scanner.network.LocalWifiStatus
 import com.mobilestore.scanner.network.ProductCardData
-import com.mobilestore.scanner.network.ProductDetailsData
 import com.mobilestore.scanner.network.ScanMultipleData
 import com.mobilestore.scanner.scanner.ScanBundle
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -144,17 +141,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private val _catalogProducts = MutableStateFlow<List<CatalogProductItem>>(emptyList())
     val catalogProducts: StateFlow<List<CatalogProductItem>> = _catalogProducts.asStateFlow()
 
-    private val _selectedProductDetails = MutableStateFlow<ProductDetailsData?>(null)
-    val selectedProductDetails: StateFlow<ProductDetailsData?> = _selectedProductDetails.asStateFlow()
-
     private val _isCatalogLoading = MutableStateFlow(false)
     val isCatalogLoading: StateFlow<Boolean> = _isCatalogLoading.asStateFlow()
-
-    private val _categories = MutableStateFlow<List<CategoryItem>>(emptyList())
-    val categories: StateFlow<List<CategoryItem>> = _categories.asStateFlow()
-
-    private val _isCategoriesLoading = MutableStateFlow(false)
-    val isCategoriesLoading: StateFlow<Boolean> = _isCategoriesLoading.asStateFlow()
 
     init {
         val cfg = _serverConfig.value
@@ -878,7 +866,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                         message = "«$productName» belli harytlar nobatyna goşuldy ($quantity sany)",
                     )
                 )
-                draftDao.upsertMeta(meta.copy(currency = effCurrency, supplierName = effSupplier.orEmpty(), nonImeiQuantity = 1))
+                val latestMeta = ensureDraftMetaExists()
+                draftDao.upsertMeta(
+                    latestMeta.copy(
+                        currency = effCurrency,
+                        supplierName = effSupplier.orEmpty(),
+                        nonImeiQuantity = 1,
+                    )
+                )
                 _scanCooldownTrigger.value += 1
                 handleIncomingQueuedSuccess(parsed, productName)
                 onSuccess()
@@ -992,149 +987,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 _catalogProducts.value = parsed?.products.orEmpty()
             } else if (!resp.ok) {
                 showMessage(resp.error?.message ?: "Katalog ýüklenmedi", isError = true)
-            }
-        }
-    }
-
-    fun loadProductDetails(productId: Int) {
-        viewModelScope.launch {
-            val resp = ws.sendCommand(
-                type = "product_details",
-                payload = buildJsonObject { put("product_id", productId) },
-            )
-            if (resp.ok && resp.data != null) {
-                _selectedProductDetails.value = runCatching {
-                    ws.json.decodeFromJsonElement<ProductDetailsData>(resp.data)
-                }.getOrNull()
-            } else {
-                showMessage(resp.error?.message ?: "Haryt maglumatlary ýüklenmedi", isError = true)
-            }
-        }
-    }
-
-    fun dismissProductDetails() {
-        _selectedProductDetails.value = null
-    }
-
-    fun saveProduct(
-        productId: Int?,
-        name: String,
-        categoryId: Int?,
-        brand: String,
-        model: String,
-        memory: String,
-        color: String,
-        extraSpecs: String,
-        minStock: Int,
-        defaultCost: String,
-        costCurrency: String,
-        allowDuplicate: Boolean = false,
-        ocrRawText: String? = null,
-        barcode: String = "",
-        onSuccess: (createdId: Int?, createdName: String) -> Unit = { _, _ -> },
-    ) {
-        val specParts = listOf(memory.trim(), color.trim(), extraSpecs.trim()).filter { it.isNotEmpty() }
-        val composedSpec = specParts.joinToString(" / ")
-        viewModelScope.launch {
-            val type = if (productId == null) "product_create" else "product_update"
-            val payload = buildJsonObject {
-                if (productId != null) put("product_id", productId)
-                put("name", name.trim())
-                if (categoryId != null) put("category_id", categoryId)
-                put("brand", brand.trim())
-                put("model", model.trim())
-                put("specification", composedSpec)
-                if (barcode.trim().isNotEmpty()) put("barcode", barcode.trim())
-                put("min_stock_quantity", minStock)
-                val cleanCost = defaultCost.trim().replace(",", ".")
-                if ((cleanCost.toDoubleOrNull() ?: 0.0) > 0.0) {
-                    put("unit_cost", cleanCost)
-                    put("cost_currency", costCurrency)
-                }
-                if (productId == null) put("allow_duplicate", allowDuplicate)
-                if (!ocrRawText.isNullOrBlank()) put("ocr_raw_text", ocrRawText.trim())
-            }
-
-            val resp = ws.sendCommand(type = type, payload = payload)
-            if (resp.ok) {
-                val obj = resp.data?.jsonObject
-                val msg = obj?.get("message")?.jsonPrimitive?.content ?: "Haryt ýatda saklandy"
-                val savedId = obj?.get("product")?.jsonObject?.get("id")?.jsonPrimitive?.content?.toIntOrNull()
-                showMessage(msg, isError = false)
-                loadCatalog()
-                onSuccess(savedId, name.trim())
-            } else {
-                showMessage(resp.error?.message ?: "Harydy saklamakda ýalňyşlyk", isError = true)
-            }
-        }
-    }
-
-    fun loadCategories() {
-        viewModelScope.launch {
-            _isCategoriesLoading.value = true
-            val resp = ws.sendCommand(
-                type = "category_list",
-                payload = buildJsonObject { put("active_only", false) },
-            )
-            _isCategoriesLoading.value = false
-            if (resp.ok && resp.data != null) {
-                val parsed = runCatching { ws.json.decodeFromJsonElement<CategoryListData>(resp.data) }.getOrNull()
-                _categories.value = parsed?.categories.orEmpty()
-            } else if (!resp.ok) {
-                showMessage(resp.error?.message ?: "Kategoriýalar ýüklenmedi", isError = true)
-            }
-        }
-    }
-
-    fun createCategory(name: String, onDone: () -> Unit = {}) {
-        viewModelScope.launch {
-            val resp = ws.sendCommand(
-                type = "category_create",
-                payload = buildJsonObject { put("name", name.trim()) },
-            )
-            if (resp.ok) {
-                showMessage("«${name.trim()}» kategoriýasy döredildi", isError = false)
-                loadCategories()
-                onDone()
-            } else {
-                showMessage(resp.error?.message ?: "Kategoriýa döretmekde ýalňyşlyk", isError = true)
-            }
-        }
-    }
-
-    fun renameCategory(categoryId: Int, newName: String, onDone: () -> Unit = {}) {
-        viewModelScope.launch {
-            val resp = ws.sendCommand(
-                type = "category_update",
-                payload = buildJsonObject {
-                    put("category_id", categoryId)
-                    put("name", newName.trim())
-                },
-            )
-            if (resp.ok) {
-                showMessage("Kategoriýanyň ady üýtgedildi", isError = false)
-                loadCategories()
-                onDone()
-            } else {
-                showMessage(resp.error?.message ?: "Adyny üýtgetmekde ýalňyşlyk", isError = true)
-            }
-        }
-    }
-
-    fun deactivateCategory(categoryId: Int, force: Boolean = false) {
-        viewModelScope.launch {
-            val resp = ws.sendCommand(
-                type = "category_deactivate",
-                payload = buildJsonObject {
-                    put("category_id", categoryId)
-                    put("force", force)
-                },
-            )
-            if (resp.ok) {
-                showMessage("Kategoriýa öçürildi", isError = false)
-                loadCategories()
-            } else {
-                showMessage(resp.error?.message ?: "Kategoriýany öçürip bolmady", isError = true)
             }
         }
     }

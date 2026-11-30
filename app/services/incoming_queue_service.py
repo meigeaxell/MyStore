@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import func, select
@@ -32,9 +32,9 @@ def _parse_optional_cost(raw: Any) -> Decimal | None:
         val = Decimal(s)
     except InvalidOperation as exc:
         raise ValueError("Alyş bahasy nädogry.") from exc
-    if val < 0:
-        raise ValueError("Alyş bahasy otrisatel bolup bilmez.")
-    return val.quantize(Decimal("0.01"))
+    if not val.is_finite() or val < 0:
+        raise ValueError("Alyş bahasy otrisatel ýa-da nädogry bolup bilmez.")
+    return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def count_queue_items() -> dict[str, int]:
@@ -528,8 +528,7 @@ def commit_unknown_item(
         default_cost=cost_dec,
         default_cost_currency=curr,
     )
-    if cost_dec > 0:
-        SettingsService.set_product_default_cost(product.id, cost_dec, curr)
+    created_fresh = not getattr(product, "_merged_duplicate", False)
 
     purchase_id: int | None = None
     qty = int(quantity or 0)
@@ -541,18 +540,26 @@ def commit_unknown_item(
                 "amount": paid_dec,
                 "exchange_rate": rate,
             })
-        purchase_id = create_purchase(
-            items=[{
-                "product_id": product.id,
-                "quantity": qty,
-                "unit_cost": cost_dec,
-            }],
-            currency=curr,
-            exchange_rate=rate,
-            payments=payments,
-            note=(note or f"Näbelli haryt nobatdan goşuldy: {product.name}").strip(),
-            supplier_name=(supplier_name or "").strip() or None,
-        )
+        try:
+            purchase_id = create_purchase(
+                items=[{
+                    "product_id": product.id,
+                    "quantity": qty,
+                    "unit_cost": cost_dec,
+                }],
+                currency=curr,
+                exchange_rate=rate,
+                payments=payments,
+                note=(note or f"Näbelli haryt nobatdan goşuldy: {product.name}").strip(),
+                supplier_name=(supplier_name or "").strip() or None,
+            )
+        except Exception:
+            if created_fresh:
+                with SessionLocal() as cleanup_session, cleanup_session.begin():
+                    orphan = cleanup_session.get(Product, product.id)
+                    if orphan is not None and int(orphan.stock_quantity or 0) == 0:
+                        cleanup_session.delete(orphan)
+            raise
 
     with SessionLocal() as session, session.begin():
         if saved_ocr:

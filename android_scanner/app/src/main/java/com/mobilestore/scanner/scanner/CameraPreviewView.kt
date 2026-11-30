@@ -83,6 +83,7 @@ fun CameraPreviewView(
 
     var torchEnabled by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
     var cooldownUntilMs by remember { mutableLongStateOf(0L) }
@@ -157,8 +158,15 @@ fun CameraPreviewView(
         }
     }
 
+    LaunchedEffect(burstWindowMs) {
+        analyzer.burstWindowMs = burstWindowMs
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { boundProvider?.unbindAll() }
+            boundProvider = null
+            boundCamera = null
             analyzer.release()
             analysisExecutor.shutdown()
         }
@@ -213,6 +221,7 @@ fun CameraPreviewView(
                             }
 
                         cameraProvider.unbindAll()
+                        boundProvider = cameraProvider
                         val cam = cameraProvider.bindToLifecycle(
                             lifecycleOwner,
                             CameraSelector.DEFAULT_BACK_CAMERA,

@@ -149,85 +149,6 @@ class ExchangeService:
         }
 
     @staticmethod
-    def find_sale_items_for_exchange(
-        session: Session,
-        search_query: str,
-    ) -> list[dict]:
-        """Ищет позиции проданных чеков по номеру чека, IMEI или имени клиента."""
-        q = (search_query or "").strip()
-        if not q:
-            return []
-
-        stmt = (
-            select(SaleItem, Sale, Product)
-            .join(Sale, SaleItem.sale_id == Sale.id)
-            .join(Product, SaleItem.product_id == Product.id)
-            .where(
-                (Sale.receipt_number.ilike(f"%{q}%"))
-                | (SaleItem.imei.ilike(f"%{q}%"))
-                | (Sale.customer_name.ilike(f"%{q}%"))
-            )
-            .order_by(Sale.sale_date.desc(), SaleItem.id.asc())
-            .limit(50)
-        )
-
-        rows = session.execute(stmt).all()
-        results = []
-
-        for s_item, sale, product in rows:
-            stock_item = (
-                session.get(StockItem, s_item.stock_item_id)
-                if s_item.stock_item_id
-                else None
-            )
-            if stock_item is None and s_item.imei:
-                stock_item = session.scalar(
-                    select(StockItem).where(
-                        StockItem.product_id == s_item.product_id,
-                        (StockItem.imei1 == s_item.imei) | (StockItem.imei2 == s_item.imei),
-                    )
-                )
-
-            net_unit_price = _money(
-                _decimal(s_item.unit_price)
-                - (_decimal(s_item.discount) / Decimal(str(max(1, s_item.quantity))))
-            )
-
-            eligible = True
-            ineligible_reason = ""
-            if sale.status == "cancelled":
-                eligible = False
-                ineligible_reason = "Asyl çek ýatyryldy"
-            elif s_item.is_exchanged:
-                eligible = False
-                ineligible_reason = "Enjam eýýäm çalşyldy"
-            elif stock_item is not None and stock_item.status == "in_stock":
-                eligible = False
-                ineligible_reason = "Enjam eýýäm skladda bar"
-
-            results.append({
-                "sale_id": sale.id,
-                "receipt_number": sale.receipt_number,
-                "sale_date": sale.sale_date,
-                "sale_status": sale.status,
-                "customer_name": sale.customer_name or "Bölek müşderi",
-                "sale_item_id": s_item.id,
-                "product_id": product.id,
-                "product_name": product.name,
-                "sku": product.sku,
-                "imei": s_item.imei,
-                "stock_item_id": stock_item.id if stock_item else s_item.stock_item_id,
-                "unit_price": net_unit_price,
-                "currency": s_item.currency,
-                "exchange_rate": _validate_rate(sale.exchange_rate or Decimal("1.0000")),
-                "is_exchanged": s_item.is_exchanged,
-                "eligible": eligible,
-                "ineligible_reason": ineligible_reason,
-            })
-
-        return results
-
-    @staticmethod
     def find_available_replacement_items(
         session: Session,
         search_query: str = "",
@@ -386,6 +307,8 @@ class ExchangeService:
 
             if old_price is not None:
                 old_price_doc = _money(_decimal(old_price))
+                if old_price_doc <= Decimal("0.00"):
+                    raise ValueError("Köne enjamyň bahasy noldan uly bolmaly.")
             else:
                 raw_old_unit_price = _money(
                     _decimal(sale_item.unit_price)
@@ -437,11 +360,14 @@ class ExchangeService:
                         f"IMEI {old_stock_item.imei1} enjam eýýäm dükanyň skladynda bar."
                     )
                 old_product = session.get(Product, old_stock_item.product_id)
+                if not old_product:
+                    raise ValueError("Köne enjamyň modeli katalogda tapylmady.")
                 last_sale_row = session.execute(
                     select(SaleItem, Sale)
                     .join(Sale, SaleItem.sale_id == Sale.id)
                     .where(
                         Sale.status != "cancelled",
+                        SaleItem.is_exchanged.is_(False),
                         (SaleItem.stock_item_id == old_stock_item.id)
                         | (SaleItem.imei == old_stock_item.imei1),
                     )
@@ -499,6 +425,9 @@ class ExchangeService:
                 raise ValueError("Enjamy öz-özüne çalyşyp bolmaýar.")
             if resolved_old_imei and new_stock_item.imei1 == resolved_old_imei:
                 raise ValueError("Enjamy öz-özüne çalyşyp bolmaýar.")
+
+        if new_stock_item is None and getattr(new_product, "is_phone_unit", False):
+            raise ValueError("IMEI enjamy üçin konkret IMEI saýlaň.")
 
         if new_product.stock_quantity < 1:
             raise ValueError(f"«{new_product.name}» harydy skladda ýok.")
@@ -624,7 +553,7 @@ class ExchangeService:
                     currency=p_cur,
                     exchange_rate=p_rate,
                     description=desc,
-                    sale_id=ref_sale_id,
+                    sale_id=None,
                 )
                 session.add(
                     CashMovement(
@@ -652,7 +581,7 @@ class ExchangeService:
                     currency=doc_currency,
                     exchange_rate=rate,
                     description=c_desc,
-                    sale_id=ref_sale_id,
+                    sale_id=None,
                 )
                 session.add(
                     CashMovement(

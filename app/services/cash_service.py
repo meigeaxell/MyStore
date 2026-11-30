@@ -30,6 +30,24 @@ def _validate_rate(value) -> Decimal:
     return rate.quantize(RATE_PRECISION, rounding=ROUND_HALF_UP)
 
 
+def _convert_currency(
+    amount: Decimal,
+    from_currency: str,
+    to_currency: str,
+    exchange_rate: Decimal,
+) -> Decimal:
+    """Конвертирует сумму между USD и TMT (курс всегда: TMT за 1 USD)."""
+    src = (from_currency or "").strip().upper()
+    dst = (to_currency or "").strip().upper()
+    if src == dst:
+        return _money(amount)
+    if src == "TMT" and dst == "USD":
+        return _money(amount / exchange_rate)
+    if src == "USD" and dst == "TMT":
+        return _money(amount * exchange_rate)
+    raise ValueError(f"Walýuta öwrülişini amala aşyryp bolmady: {src} -> {dst}.")
+
+
 class CashService:
     @staticmethod
     def adjust_register_balance(

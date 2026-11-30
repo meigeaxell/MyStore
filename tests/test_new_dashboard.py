@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database.base import Base
 from app.repositories import product_repository
-from app.services import dashboard_service, purchase_service, settings_service
+from app.services import purchase_service, settings_service
 from app.services.dashboard_service import (
     DashboardService,
     calc_delta_pct,
@@ -57,7 +57,6 @@ def isolated_dash_db(tmp_path, monkeypatch):
     monkeypatch.setattr(product_repository, "SessionLocal", session_factory)
     monkeypatch.setattr(purchase_service, "SessionLocal", session_factory)
     monkeypatch.setattr(settings_service, "SessionLocal", session_factory)
-    monkeypatch.setattr(dashboard_service, "get_low_stock_products_detailed", list)
 
     return engine, session_factory
 

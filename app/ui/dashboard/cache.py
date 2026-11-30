@@ -28,6 +28,3 @@ class DashboardCache:
 
     def invalidate(self) -> None:
         self._store.clear()
-
-    def is_stale(self, key: tuple) -> bool:
-        return self.get(key) is None

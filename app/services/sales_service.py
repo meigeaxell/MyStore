@@ -13,25 +13,13 @@ from app.models.sale import Sale
 from app.models.sale_item import SaleItem
 from app.models.sale_payment import SalePayment
 from app.models.stock_item import StockItem
-from app.services.cash_service import CashService, _decimal, _money, _validate_rate
-
-
-def _convert_currency(
-    amount: Decimal,
-    source_currency: str,
-    target_currency: str,
-    exchange_rate: Decimal,
-) -> Decimal:
-    """Пересчитывает сумму в целевую валюту (курс выражен как 1 USD = X TMT)."""
-    src = source_currency.strip().upper()
-    dst = target_currency.strip().upper()
-    if src == dst:
-        return _money(amount)
-    if src == "TMT" and dst == "USD":
-        return _money(amount / exchange_rate)
-    if src == "USD" and dst == "TMT":
-        return _money(amount * exchange_rate)
-    raise ValueError("Walýutalar gabat gelmeýär.")
+from app.services.cash_service import (
+    CashService,
+    _convert_currency,
+    _decimal,
+    _money,
+    _validate_rate,
+)
 
 
 class SalesService:
@@ -250,6 +238,87 @@ class SalesService:
                 s_rate,
             )
         return max(Decimal("0.00"), _money(paid - settled))
+
+    @staticmethod
+    def batch_sale_balances(
+        session: Session,
+        sales: list[Sale],
+        chunk_size: int = 400,
+    ) -> dict[int, dict[str, Decimal]]:
+        """Пакетно считает оплату, долг клиента и долг магазина для списка чеков за 2 SQL-запроса."""
+        out: dict[int, dict[str, Decimal]] = {}
+        if not sales:
+            return out
+        sale_map = {s.id: s for s in sales}
+        sale_ids = list(sale_map.keys())
+
+        payments_by_sale: dict[int, list[SalePayment]] = {}
+        txs_by_sale: dict[int, list[CashTransaction]] = {}
+        for i in range(0, len(sale_ids), chunk_size):
+            chunk = sale_ids[i : i + chunk_size]
+            for p in session.scalars(select(SalePayment).where(SalePayment.sale_id.in_(chunk))).all():
+                payments_by_sale.setdefault(p.sale_id, []).append(p)
+            for tx in session.scalars(
+                select(CashTransaction).where(
+                    CashTransaction.sale_id.in_(chunk),
+                    CashTransaction.transaction_type.in_(("income", "expense")),
+                )
+            ).all():
+                txs_by_sale.setdefault(tx.sale_id, []).append(tx)
+
+        def _sum_payments(rows: list[SalePayment], cur: str, base_rate: Decimal) -> Decimal:
+            acc = Decimal("0.00")
+            for p in rows:
+                p_rate = _validate_rate(p.exchange_rate or base_rate)
+                acc += _convert_currency(_decimal(p.amount), p.currency, cur, p_rate)
+            return acc
+
+        for sid, sale in sale_map.items():
+            s_cur = sale.currency
+            s_rate = sale.exchange_rate or Decimal("1.0000")
+            sp_list = payments_by_sale.get(sid, [])
+            tx_list = txs_by_sale.get(sid, [])
+
+            change_total = Decimal("0.00")
+            for ctx in tx_list:
+                if ctx.transaction_type == "expense":
+                    c_rate = _validate_rate(ctx.exchange_rate or s_rate)
+                    change_total += _convert_currency(_decimal(ctx.amount), ctx.currency, s_cur, c_rate)
+
+            pay_rows = [p for p in sp_list if p.payment_type == "payment"]
+            wo_rows = [p for p in sp_list if p.payment_type == "write_off"]
+            settle_rows = [p for p in sp_list if p.payment_type in ("reversal", "customer_debt_settlement")]
+
+            if pay_rows or wo_rows:
+                raw_paid = _sum_payments(pay_rows, s_cur, s_rate)
+                raw_wo = _sum_payments(wo_rows, s_cur, s_rate)
+                paid = max(Decimal("0.00"), _money(raw_paid - change_total))
+                paid_with_wo = max(Decimal("0.00"), _money(raw_paid + raw_wo - change_total))
+            else:
+                inc_total = Decimal("0.00")
+                for tx in tx_list:
+                    if tx.transaction_type == "income":
+                        t_rate = _validate_rate(tx.exchange_rate or s_rate)
+                        inc_total += _convert_currency(_decimal(tx.amount), tx.currency, s_cur, t_rate)
+                paid = max(Decimal("0.00"), _money(inc_total - change_total))
+                paid_with_wo = paid
+
+            total = _money(_decimal(sale.total_amount))
+            if sale.status == "cancelled":
+                settled = _sum_payments(settle_rows, s_cur, s_rate)
+                customer_debt = Decimal("0.00")
+                store_debt = max(Decimal("0.00"), _money(paid - settled))
+            else:
+                customer_debt = max(Decimal("0.00"), _money(total - paid_with_wo))
+                store_debt = Decimal("0.00")
+
+            out[sid] = {
+                "paid": paid,
+                "paid_with_write_off": paid_with_wo,
+                "customer_debt": customer_debt,
+                "store_debt": store_debt,
+            }
+        return out
 
     @staticmethod
     def create_sale(
@@ -520,6 +589,9 @@ class SalesService:
             change_register = session.scalar(
                 select(CashRegister).where(CashRegister.currency == currency)
             )
+            if change_register is None:
+                regs = SalesService.ensure_default_registers(session)
+                change_register = regs.get(currency)
             change_reg_id = (
                 change_register.id
                 if change_register
@@ -857,6 +929,29 @@ class SalesService:
                     net_by_reg[reg.id] = _money(prev + tx_in_reg_curr)
                 elif tx.transaction_type in ("expense", "refund"):
                     net_by_reg[reg.id] = _money(prev - tx_in_reg_curr)
+
+            # Если сдача выдавалась из другой валютной кассы (net_amt < 0), вычитаем её
+            # эквивалент из положительных возвратов, чтобы не вернуть клиенту больше чистой оплаты.
+            cross_change_by_cur: list[tuple[str, Decimal]] = []
+            for reg_id, net_amt in list(net_by_reg.items()):
+                if net_amt < Decimal("0.00"):
+                    cross_change_by_cur.append((reg_cache[reg_id].currency, _money(-net_amt)))
+                    net_by_reg[reg_id] = Decimal("0.00")
+
+            for neg_cur, neg_amt in cross_change_by_cur:
+                remaining_neg = neg_amt
+                for reg_id, net_amt in list(net_by_reg.items()):
+                    if remaining_neg <= Decimal("0.00") or net_amt <= Decimal("0.00"):
+                        continue
+                    pos_cur = reg_cache[reg_id].currency
+                    deduct_in_pos = _convert_currency(remaining_neg, neg_cur, pos_cur, refund_rate)
+                    if deduct_in_pos <= net_amt:
+                        net_by_reg[reg_id] = _money(net_amt - deduct_in_pos)
+                        remaining_neg = Decimal("0.00")
+                    else:
+                        covered_in_neg = _convert_currency(net_amt, pos_cur, neg_cur, refund_rate)
+                        remaining_neg = _money(remaining_neg - covered_in_neg)
+                        net_by_reg[reg_id] = Decimal("0.00")
 
             for reg_id, net_amt in net_by_reg.items():
                 if net_amt <= Decimal("0.00"):

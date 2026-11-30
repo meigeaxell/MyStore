@@ -246,13 +246,12 @@ class DashboardService:
         sale_ids = [s.id for s in simurg_sales]
         sale_map = {s.id: s for s in simurg_sales}
         paid_by_sale: dict[int, Decimal] = {sid: ZERO for sid in sale_ids}
-        last_dt_by_sale: dict[int, datetime | None] = {sid: None for sid in sale_ids}
 
         for chunk in _chunked(sale_ids):
             pay_rows = session.scalars(
                 select(SalePayment).where(
                     SalePayment.sale_id.in_(chunk),
-                    SalePayment.payment_type == "payment",
+                    SalePayment.payment_type.in_(("payment", "write_off")),
                 )
             ).all()
             for p in pay_rows:
@@ -262,11 +261,6 @@ class DashboardService:
                 p_rate = _safe_rate(p.exchange_rate or sale.exchange_rate, default_rate)
                 conv = _convert(_money(p.amount), p.currency, sale.currency, p_rate)
                 paid_by_sale[p.sale_id] = _money(paid_by_sale[p.sale_id] + conv)
-                if p.payment_date and (
-                    last_dt_by_sale[p.sale_id] is None
-                    or p.payment_date > last_dt_by_sale[p.sale_id]
-                ):
-                    last_dt_by_sale[p.sale_id] = p.payment_date
 
         for s in simurg_sales:
             total = _money(s.total_amount)
@@ -300,10 +294,6 @@ class DashboardService:
         plan_tmt: Decimal | None = cfg.get("monthly_sales_plan_tmt")
 
         # Временные окна: основной период, LFL прошлый период, 14-дневный sparkline, окно runway, календарный месяц плана
-        cur_lfl_start, cur_lfl_end, prev_start, prev_end = previous_period_range(
-            scale.level, scale.focus_dates[-1] if scale.level == "year" else scale.start.date(), ref
-        )
-        # Для надёжности берём focus_date по уровню:
         focus_ref = ref if scale.start.date() <= ref <= scale.end.date() else scale.end.date()
         cur_lfl_start, cur_lfl_end, prev_start, prev_end = previous_period_range(
             scale.level, focus_ref, ref
@@ -352,7 +342,7 @@ class DashboardService:
                     and recog_dt is not None
                     and min_sale_dt <= recog_dt <= max_sale_dt
                 )
-                if in_sale_win or in_recog_win:
+                if in_sale_win or in_recog_win or ratio < Decimal(1):
                     relevant_sale_ids.append(s.id)
             elif in_sale_win:
                 relevant_sale_ids.append(s.id)
@@ -954,6 +944,9 @@ class DashboardService:
         slow_rows: list[SlowStockRow] = []
 
         for st, p_date in in_stock_rows:
+            prod = prod_map.get(st.product_id)
+            if prod is None or not prod.is_active or getattr(prod, "is_service", False):
+                continue
             if st.condition == "new":
                 new_phones += 1
             else:
@@ -966,8 +959,7 @@ class DashboardService:
                 if age_d >= slow_days:
                     u_cost, u_curr = _fast_unit_cost(st.product_id, st)
                     frozen_tmt = _convert(u_cost, u_curr, "TMT", rate)
-                    prod = prod_map.get(st.product_id)
-                    pname = prod.name if prod else f"#{st.product_id}"
+                    pname = prod.name
                     sub = f"IMEI {st.imei1}" if st.imei1 else cat_name_by_prod.get(st.product_id, "")
                     slow_rows.append(
                         SlowStockRow(
@@ -988,6 +980,7 @@ class DashboardService:
         val_acc_count = 0
         by_cat_map: dict[int, dict] = {}
         runway_all: list[RunwayRow] = []
+        imei_sold_prod_ids = {si.product_id for si in sale_items if si.imei or si.stock_item_id}
 
         for pid, prod in prod_map.items():
             if not prod.is_active or getattr(prod, "is_service", False):
@@ -1054,7 +1047,7 @@ class DashboardService:
             if not is_imei_only_prod and pid not in phone_unit_ids:
                 if stock_qty == 0 and (sold_n > 0 or min_qty > 0):
                     # Дополнительно проверяем, не являлся ли товар исключительно IMEI-позицией в прошлых продажах
-                    if not (min_qty == 0 and any(si.product_id == pid and (si.imei or si.stock_item_id) for si in sale_items)):
+                    if not (min_qty == 0 and pid in imei_sold_prod_ids):
                         runway_all.append(
                             RunwayRow(pid, prod.name, sub, 0, min_qty, avg_daily, 0, "out")
                         )
@@ -1236,7 +1229,7 @@ class DashboardService:
             )
 
         # 11. Баннер критического остатка (только stock == 0) и полный список low_stock
-        low_stock_all = get_low_stock_products_detailed()
+        low_stock_all = get_low_stock_products_detailed(session=session)
         critical_stock = [
             it for it in low_stock_all if int(it.get("stock_quantity") or 0) <= 0
         ]

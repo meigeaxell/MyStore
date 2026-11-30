@@ -568,63 +568,23 @@ def test_sliding_sidebar_expand_collapse_and_settings_at_bottom(isolated_db):
 
 
 def test_dashboard_semantic_timeline_zoom(isolated_db):
-    global _QT_APP
-    import os
     from datetime import date
 
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+    from app.ui.dashboard.timescale import build_timescale
 
-    from app.ui.dashboard_page import DashboardPage
+    # Проверяем уровни таймлайна новой панели: day / hour / week / month / year
+    day_scale = build_timescale("day", date(2026, 4, 15))
+    assert len(day_scale.labels) == 30
+    assert day_scale.focus_dates[14] == date(2026, 4, 15)
 
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    _QT_APP = app
+    hour_scale = build_timescale("hour", date(2026, 4, 15))
+    assert len(hour_scale.labels) == 24
+    assert hour_scale.labels[0] == "00:00"
+    assert hour_scale.labels[-1] == "23:00"
 
-    page = DashboardPage()
-    page.resize(1200, 740)
-    page.show()
-    app.processEvents()
-
-    # По умолчанию: уровень "day" (дни месяца)
-    assert page.timeline_level == "day"
-    _, _, labels_day, buckets_day, _, _ = page._build_buckets_for_range(date(2026, 4, 15))
-    assert len(labels_day) == 30
-    assert buckets_day[14]["focus_date"] == date(2026, 4, 15)
-
-    # Приближение (+1) -> максимальный зум: "hour" (24 часа конкретного дня)
-    page._zoom_timeline(1, anchor_date=date(2026, 4, 15))
-    assert page.timeline_level == "hour"
-    assert page.focus_date == date(2026, 4, 15)
-    _, _, labels_hour, _, _, _ = page._build_buckets_for_range(page.focus_date)
-    assert len(labels_hour) == 24
-    assert labels_hour[0] == "00:00"
-    assert labels_hour[-1] == "23:00"
-
-    # Отдаление (-1): hour -> day -> week -> month -> year
-    page._zoom_timeline(-1)
-    assert page.timeline_level == "day"
-    page._zoom_timeline(-1)
-    assert page.timeline_level == "week"
-    _, _, labels_week, _, _, _ = page._build_buckets_for_range(page.focus_date)
-    assert len(labels_week) == 12
-    page._zoom_timeline(-1)
-    assert page.timeline_level == "month"
-    _, _, labels_month, _, _, _ = page._build_buckets_for_range(page.focus_date)
-    assert len(labels_month) == 12
-    page._zoom_timeline(-1)
-    assert page.timeline_level == "year"
-    _, _, labels_year, _, _, _ = page._build_buckets_for_range(page.focus_date)
-    assert len(labels_year) == 5
-
-    # Дальше "year" отдалять нельзя
-    page._zoom_timeline(-1)
-    assert page.timeline_level == "year"
-
-    page.close()
-    page.deleteLater()
-    app.processEvents()
+    assert len(build_timescale("week", date(2026, 4, 15)).labels) == 12
+    assert len(build_timescale("month", date(2026, 4, 15)).labels) == 12
+    assert len(build_timescale("year", date(2026, 4, 15)).labels) == 5
 
 
 

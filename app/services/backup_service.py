@@ -1,10 +1,17 @@
+import logging
+import os
+import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from app.config import BACKUP_DIR, DATABASE_PATH
 from app.database.engine import engine, initialize_database
 from app.services.settings_service import SettingsService
+
+logger = logging.getLogger("mobilestore.backup_service")
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
 
 REQUIRED_TABLES = {
     "categories",
@@ -22,7 +29,11 @@ class BackupService:
     @staticmethod
     def get_backup_directory() -> Path:
         configured = SettingsService.get("backup_directory", str(BACKUP_DIR)).strip()
-        path = Path(configured) if configured else BACKUP_DIR
+        # Windows drive paths (e.g. E:/backup) on Linux/macOS would create a literal "E:" folder in cwd.
+        if configured and os.name != "nt" and _WIN_DRIVE_RE.match(configured):
+            path = BACKUP_DIR
+        else:
+            path = Path(configured) if configured else BACKUP_DIR
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -41,6 +52,10 @@ class BackupService:
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_path = dest_dir / f"{prefix}_{timestamp}.db"
+        seq = 1
+        while backup_path.exists():
+            backup_path = dest_dir / f"{prefix}_{timestamp}_{seq}.db"
+            seq += 1
 
         src_conn = sqlite3.connect(str(DATABASE_PATH), timeout=30)
         dst_conn = sqlite3.connect(str(backup_path), timeout=30)
@@ -74,7 +89,7 @@ class BackupService:
             return False, "Faýl gaty kiçi we dogry SQLite maglumat bazasy däl."
 
         try:
-            uri = f"file:{path.as_posix()}?mode=ro"
+            uri = f"file:{quote(path.as_posix(), safe='/:')}?mode=ro"
             conn = sqlite3.connect(uri, uri=True, timeout=15)
             try:
                 cur = conn.cursor()
@@ -180,8 +195,12 @@ class BackupService:
             dst_conn.close()
             src_conn.close()
 
-        # Повторно инициализируем соединение SQLAlchemy
+        # Повторно инициализируем соединение SQLAlchemy и сбрасываем кэши поиска
         initialize_database()
+        from app.services.search_engine import invalidate_synonym_cache, reset_fts_engine_cache
+
+        reset_fts_engine_cache()
+        invalidate_synonym_cache()
         return safety_path
 
     @staticmethod
@@ -207,4 +226,5 @@ class BackupService:
         try:
             return BackupService.create_backup(prefix="mobilestore_backup", apply_retention=True)
         except (OSError, ValueError, sqlite3.Error):
+            logger.exception("Auto-backup failed")
             return None

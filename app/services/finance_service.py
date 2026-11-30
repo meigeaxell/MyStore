@@ -14,14 +14,10 @@ from app.models.sale import Sale
 from app.services.cash_service import CashService, _decimal, _money, _validate_rate
 from app.services.purchase_service import (
     PERSONAL_SOURCE_LABEL,
-    _get_supplier_debt_amount,
     is_personal_source_purchase,
 )
 from app.services.purchase_service import (
     _get_paid_amount as _get_purchase_paid_amount,
-)
-from app.services.purchase_service import (
-    _get_refunded_amount as _get_purchase_refunded_amount,
 )
 from app.services.sales_service import SalesService
 
@@ -138,19 +134,25 @@ class FinanceService:
             "supplier_debts_to_store": {"USD": Decimal("0.00"), "TMT": Decimal("0.00")},
         }
 
+        from app.services.purchase_service import batch_purchase_paid_and_refunded
+
         sales = session.scalars(select(Sale)).all()
+        sale_bals = SalesService.batch_sale_balances(session, sales)
         for sale in sales:
             cur = sale.currency.strip().upper()
             if cur not in ("USD", "TMT"):
                 continue
+            bal = sale_bals.get(sale.id)
+            if bal is None:
+                continue
             if sale.status == "cancelled":
-                s_debt = SalesService.get_store_debt_to_customer(session, sale)
+                s_debt = bal["store_debt"]
                 if s_debt > 0:
                     result["store_debts_to_customers"][cur] = _money(
                         result["store_debts_to_customers"][cur] + s_debt
                     )
             else:
-                c_debt = SalesService.get_customer_debt(session, sale)
+                c_debt = bal["customer_debt"]
                 if c_debt > 0:
                     bucket = (
                         "simurg_debts"
@@ -160,20 +162,22 @@ class FinanceService:
                     result[bucket][cur] = _money(result[bucket][cur] + c_debt)
 
         purchases = session.scalars(select(Purchase)).all()
+        paid_map, ref_map = batch_purchase_paid_and_refunded(session, purchases)
         for purchase in purchases:
             if is_personal_source_purchase(purchase):
                 continue
             cur = purchase.currency.strip().upper()
             if cur not in ("USD", "TMT"):
                 continue
+            paid = paid_map.get(purchase.id, Decimal("0.00"))
+            refunded = ref_map.get(purchase.id, Decimal("0.00"))
             if purchase.status == "cancelled":
-                sup_debt = _get_supplier_debt_amount(session, purchase)
+                sup_debt = max(Decimal("0.00"), _money(paid - refunded))
                 if sup_debt > 0:
                     result["supplier_debts_to_store"][cur] = _money(
                         result["supplier_debts_to_store"][cur] + sup_debt
                     )
             else:
-                paid = _get_purchase_paid_amount(session, purchase)
                 rem = max(
                     Decimal("0.00"),
                     _money(_decimal(purchase.total_amount) - paid),
@@ -186,82 +190,22 @@ class FinanceService:
         return result
 
     @staticmethod
-    def get_customer_receivables_list(
-        session: Session,
-        include_paid: bool = False,
-        include_simurg: bool = False,
-    ) -> list[dict]:
-        """Возвращает список чеков с задолженностью клиентов и чеков, где магазин должен клиенту."""
-        sales = session.scalars(select(Sale).order_by(Sale.sale_date.desc())).all()
-        rows = []
-        for sale in sales:
-            if not include_simurg and bool(getattr(sale, "is_simurg", False)):
-                continue
-            paid = SalesService.get_sale_paid_amount(session, sale)
-            total = _money(_decimal(sale.total_amount))
-
-            if sale.status == "cancelled":
-                store_debt = SalesService.get_store_debt_to_customer(session, sale)
-                if store_debt <= 0 and not include_paid:
-                    continue
-                rows.append({
-                    "sale_id": sale.id,
-                    "receipt_number": sale.receipt_number,
-                    "sale_date": sale.sale_date,
-                    "customer_name": sale.customer_name or "Bölek müşderi",
-                    "customer_phone": sale.customer_phone or "",
-                    "currency": sale.currency,
-                    "exchange_rate": _validate_rate(sale.exchange_rate or Decimal("1.0000")),
-                    "original_amount": total,
-                    "paid_amount": paid,
-                    "remaining_customer_debt": Decimal("0.00"),
-                    "store_debt_to_customer": store_debt,
-                    "debt_category": "store_owes_customer",
-                    "status_label": (
-                        "Dükanyň müşderä bergisi"
-                        if store_debt > 0
-                        else "Ýatyryldy (hasaplaşyk ýapyldy)"
-                    ),
-                })
-            else:
-                cust_debt = SalesService.get_customer_debt(session, sale)
-                if cust_debt <= 0 and not include_paid:
-                    continue
-                rows.append({
-                    "sale_id": sale.id,
-                    "receipt_number": sale.receipt_number,
-                    "sale_date": sale.sale_date,
-                    "customer_name": sale.customer_name or "Bölek müşderi",
-                    "customer_phone": sale.customer_phone or "",
-                    "currency": sale.currency,
-                    "exchange_rate": _validate_rate(sale.exchange_rate or Decimal("1.0000")),
-                    "original_amount": total,
-                    "paid_amount": paid,
-                    "remaining_customer_debt": cust_debt,
-                    "store_debt_to_customer": Decimal("0.00"),
-                    "debt_category": "customer_owes_store",
-                    "status_label": (
-                        "Müşderiniň bergisi"
-                        if cust_debt > 0
-                        else "Tölendi"
-                    ),
-                })
-        return rows
-
-    @staticmethod
     def get_supplier_payables_list(
         session: Session,
         include_paid: bool = False,
     ) -> list[dict]:
         """Возвращает список закупок с долгом магазина поставщику или долгом поставщика магазину."""
+        from app.services.purchase_service import batch_purchase_paid_and_refunded
+
         purchases = session.scalars(
             select(Purchase).order_by(Purchase.purchase_date.desc())
         ).all()
+        paid_map, ref_map = batch_purchase_paid_and_refunded(session, purchases)
         rows = []
         for purchase in purchases:
             total = _money(_decimal(purchase.total_amount))
-            paid = _get_purchase_paid_amount(session, purchase)
-            refunded = _get_purchase_refunded_amount(session, purchase)
+            paid = paid_map.get(purchase.id, Decimal("0.00"))
+            refunded = ref_map.get(purchase.id, Decimal("0.00"))
             is_personal = is_personal_source_purchase(purchase)
             sup_label = (purchase.supplier_name or "").strip() or PERSONAL_SOURCE_LABEL
 
@@ -289,7 +233,7 @@ class FinanceService:
                 continue
 
             if purchase.status == "cancelled":
-                supplier_debt = _get_supplier_debt_amount(session, purchase)
+                supplier_debt = max(Decimal("0.00"), _money(paid - refunded))
                 if supplier_debt <= 0 and not include_paid:
                     continue
                 rows.append({
@@ -707,56 +651,6 @@ class FinanceService:
         return debt
 
     @staticmethod
-    def settle_or_zero_store_debt_to_customer(
-        session: Session,
-        sale_id: int,
-        with_cash: bool = True,
-        exchange_rate: Decimal | float | str | None = None,
-        reason: str | None = None,
-    ) -> Decimal:
-        """Полностью закрывает долг магазина перед клиентом по отменённому чеку (с кассой или обнулением)."""
-        from app.models.sale_payment import SalePayment
-
-        sale = session.get(Sale, sale_id)
-        if not sale:
-            raise ValueError(f"ID {sale_id} bolan satyş tapylmady.")
-        if sale.status != "cancelled":
-            raise ValueError("Dükanyň müşderä bergisi diňe ýatyrylan çekde bolýar.")
-
-        debt = SalesService.get_store_debt_to_customer(session, sale)
-        if debt <= Decimal("0.00"):
-            raise ValueError("Bu çek boýunça dükanyň açyk bergisi ýok.")
-
-        rate = _validate_rate(exchange_rate or sale.exchange_rate or Decimal("19.5000"))
-        if with_cash:
-            desc = (reason or "").strip() or f"Müşderä bergini doly gaýtarmak ({sale.receipt_number})"
-            SalesService.settle_store_debt_to_customer(
-                session=session,
-                sale_id=sale.id,
-                currency=sale.currency,
-                amount=debt,
-                exchange_rate=rate,
-                description=desc,
-            )
-            return debt
-
-        desc = (reason or "").strip() or f"Dükanyň bergisini nollamak ({sale.receipt_number})"
-        session.add(
-            SalePayment(
-                sale_id=sale.id,
-                payment_date=datetime.now(),
-                currency=sale.currency,
-                amount=debt,
-                exchange_rate=rate,
-                cash_register_id=None,
-                payment_type="customer_debt_settlement",
-                description=desc[:255],
-            )
-        )
-        session.flush()
-        return debt
-
-    @staticmethod
     def settle_or_zero_supplier_debt(
         session: Session,
         purchase_id: int,
@@ -802,79 +696,6 @@ class FinanceService:
         return remaining
 
     @staticmethod
-    def settle_or_zero_supplier_refund_debt(
-        session: Session,
-        purchase_id: int,
-        with_cash: bool = True,
-        exchange_rate: Decimal | float | str | None = None,
-        reason: str | None = None,
-    ) -> Decimal:
-        """Закрывает долг поставщика перед магазином по отменённой закупке (возврат в кассу или обнуление)."""
-        from app.models.cash_register import CashTransaction
-
-        purchase = session.get(Purchase, purchase_id)
-        if not purchase:
-            raise ValueError("Alyş tapylmady.")
-        if purchase.status != "cancelled":
-            raise ValueError("Üpjün edijiniň bergisi diňe ýatyrylan alyşda bolýar.")
-
-        debt = _get_supplier_debt_amount(session, purchase)
-        if debt <= Decimal("0.00"):
-            raise ValueError("Üpjün edijiniň açyk bergisi ýok.")
-
-        rate = _validate_rate(exchange_rate or purchase.exchange_rate or Decimal("19.5000"))
-        now = datetime.now()
-        desc = (reason or "").strip() or (
-            f"Alyş №{purchase.id} boýunça üpjün edijiden doly gaýtarma"
-            if with_cash
-            else f"Alyş №{purchase.id} boýunça üpjün ediji bergisini nollamak"
-        )
-
-        refund = PurchaseRefund(
-            purchase_id=purchase.id,
-            refund_date=now,
-            currency=purchase.currency,
-            amount=debt,
-            exchange_rate=rate,
-            description=desc[:255],
-        )
-        session.add(refund)
-        session.flush()
-
-        if with_cash:
-            regs = SalesService.ensure_default_registers(session)
-            reg = regs.get(purchase.currency.strip().upper())
-            reg_id = None
-            if reg is not None:
-                reg.balance = _money(_decimal(reg.balance) + debt)
-                reg_id = reg.id
-                session.add(
-                    CashTransaction(
-                        cash_register_id=reg.id,
-                        transaction_type="income",
-                        amount=debt,
-                        currency=purchase.currency,
-                        exchange_rate=rate,
-                        description=desc[:255],
-                        transaction_date=now,
-                    )
-                )
-            session.add(
-                CashMovement(
-                    movement_date=now,
-                    movement_type="purchase_refund",
-                    currency=purchase.currency,
-                    amount=debt,
-                    exchange_rate=rate,
-                    cash_register_id=reg_id,
-                    purchase_refund_id=refund.id,
-                    description=desc[:255],
-                )
-            )
-            session.flush()
-        return debt
-
-    @staticmethod
     def get_simurg_summary(
         session: Session,
         as_of: datetime | None = None,
@@ -901,9 +722,21 @@ class FinanceService:
 
         sales = session.scalars(
             select(Sale)
-            .where(Sale.status != "cancelled")
+            .where(Sale.status != "cancelled", Sale.is_simurg.is_(True))
             .order_by(Sale.sale_date.asc(), Sale.id.asc())
         ).all()
+
+        sale_bals = SalesService.batch_sale_balances(session, sales)
+        sim_sale_ids = [s.id for s in sales]
+        items_by_sale: dict[int, list[tuple[SaleItem, str]]] = {}
+        for i in range(0, len(sim_sale_ids), 400):
+            chunk = sim_sale_ids[i : i + 400]
+            for si, p_name in session.execute(
+                select(SaleItem, Product.name)
+                .join(Product, SaleItem.product_id == Product.id)
+                .where(SaleItem.sale_id.in_(chunk))
+            ).all():
+                items_by_sale.setdefault(si.sale_id, []).append((si, p_name))
 
         total_debt = {"USD": Decimal("0.00"), "TMT": Decimal("0.00")}
         ready_amount = {"USD": Decimal("0.00"), "TMT": Decimal("0.00")}
@@ -920,21 +753,18 @@ class FinanceService:
             if cur not in ("USD", "TMT"):
                 continue
 
-            debt = SalesService.get_customer_debt(session, sale)
+            bal = sale_bals.get(sale.id)
+            debt = bal["customer_debt"] if bal else Decimal("0.00")
             is_simurg = bool(getattr(sale, "is_simurg", False))
-            if not is_simurg and debt <= Decimal("0.00"):
+            if not is_simurg:
                 continue
             if debt <= Decimal("0.00") and not include_paid:
                 continue
 
-            paid = SalesService.get_sale_paid_amount(session, sale)
+            paid = bal["paid"] if bal else Decimal("0.00")
             total = _money(_decimal(sale.total_amount))
 
-            item_rows = session.execute(
-                select(SaleItem, Product.name)
-                .join(Product, SaleItem.product_id == Product.id)
-                .where(SaleItem.sale_id == sale.id)
-            ).all()
+            item_rows = items_by_sale.get(sale.id, [])
             items_count = sum(int(si.quantity or 0) for si, _ in item_rows)
             item_parts = []
             for si, p_name in item_rows:
@@ -1047,7 +877,8 @@ class FinanceService:
 
         candidates = [
             r for r in summary["rows"]
-            if r["currency"] == curr
+            if r.get("is_simurg", True)
+            and r["currency"] == curr
             and r["remaining_debt"] > Decimal("0.00")
             and (not ready_only or r["is_ready"])
         ]

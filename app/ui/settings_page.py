@@ -42,7 +42,6 @@ from app.services.mobile_ws_server import MobileWebSocketServer
 from app.services.settings_service import SettingsService
 from app.services.update_service import UpdateService
 from app.ui import theme
-from app.ui.dashboard.widgets.style_picker import DashboardStylePicker
 from app.ui.qr_widget import QrCodeWidget
 from app.ui.report_widgets import SegmentedBar
 from app.ui.widgets import (
@@ -282,16 +281,9 @@ class SettingsPage(QWidget):
         self.min_stock_spin.setValue(2)
         self.min_stock_spin.valueChanged.connect(self._schedule_general_save)
 
-        self.date_format_combo = style_combo(QComboBox())
-        _std_field(self.date_format_combo)
-        self.date_format_combo.addItem("GG.AA.ÝÝÝÝ SS:MM (19.11.2026 14:30)", "%d.%m.%Y %H:%M")
-        self.date_format_combo.addItem("ÝÝÝÝ-AA-GG SS:MM (2026-11-19 14:30)", "%Y-%m-%d %H:%M")
-        self.date_format_combo.currentIndexChanged.connect(lambda _i: self._auto_save_general())
-
         a_form.addRow("Esasy çek walýutasy:", self.default_curr_combo)
         a_form.addRow("Esasy kurs (1 USD = X TMT):", self.default_rate_spin)
         a_form.addRow("Az galyndy çägi (sany):", self.min_stock_spin)
-        a_form.addRow("Sene formaty:", self.date_format_combo)
         acc_card.body.addLayout(a_form)
         acc_card.body.addStretch(1)
 
@@ -383,15 +375,11 @@ class SettingsPage(QWidget):
         root.setContentsMargins(4, 4, 4, 16)
         root.setSpacing(14)
 
-        # Card 1: Dashboard Style + Profit split + thresholds
+        # Card 1: Profit split + thresholds
         dash_card = Card(margins=(18, 16, 18, 16), spacing=12)
-        dash_title = QLabel("Esasy panel görnüşi we analitika")
+        dash_title = QLabel("Esasy panel we analitika")
         dash_title.setObjectName("cardTitle")
         dash_card.body.addWidget(dash_title)
-
-        self.dashboard_style_picker = DashboardStylePicker(self)
-        self.dashboard_style_picker.modeSelected.connect(self._on_dashboard_style_picked)
-        dash_card.body.addWidget(self.dashboard_style_picker)
 
         opts_row = QHBoxLayout()
         opts_row.setSpacing(16)
@@ -1020,10 +1008,6 @@ class SettingsPage(QWidget):
             self.default_rate_spin.setValue(float(SettingsService.get_default_exchange_rate()))
             self.min_stock_spin.setValue(SettingsService.get_default_min_stock())
 
-            df_idx = self.date_format_combo.findData(cfg.get("date_format", "%d.%m.%Y %H:%M"))
-            if df_idx >= 0:
-                self.date_format_combo.setCurrentIndex(df_idx)
-
             grp_idx = self.stock_group_combo.findData(SettingsService.get_stock_group_mode())
             if grp_idx >= 0:
                 self.stock_group_combo.setCurrentIndex(grp_idx)
@@ -1033,7 +1017,6 @@ class SettingsPage(QWidget):
                 self.table_preset_combo.setCurrentIndex(tbl_idx)
 
             self.sync_sidebar_mode_combo(SettingsService.get_sidebar_mode())
-            self.dashboard_style_picker.set_use_new(SettingsService.get_use_new_dashboard())
             self.split_profit_chk.setChecked(SettingsService.get_split_dashboard_profit())
 
             dash_cfg = SettingsService.get_dashboard_analytics_config()
@@ -1096,7 +1079,6 @@ class SettingsPage(QWidget):
             "default_currency": self.default_curr_combo.currentText(),
             "default_exchange_rate": f"{self.default_rate_spin.value():.4f}",
             "default_min_stock_quantity": str(self.min_stock_spin.value()),
-            "date_format": self.date_format_combo.currentData() or "%d.%m.%Y %H:%M",
         }
         try:
             SettingsService.set_many(values)
@@ -1127,15 +1109,6 @@ class SettingsPage(QWidget):
             self._show_saved_indicator()
         except SQLAlchemyError as e:
             QMessageBox.critical(self, "Ýalňyşlyk", f"Sazlamalary ýatda saklap bolmady:\n{e}")
-
-    def _on_dashboard_style_picked(self, use_new: bool) -> None:
-        if self._loading:
-            return
-        SettingsService.set_use_new_dashboard(use_new)
-        win = self.window()
-        if win is not None and hasattr(win, "apply_dashboard_mode"):
-            win.apply_dashboard_mode(use_new)
-        self._show_saved_indicator()
 
     def _on_split_profit_toggled(self, checked: bool) -> None:
         if self._loading:

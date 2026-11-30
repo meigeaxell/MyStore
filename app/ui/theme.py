@@ -52,17 +52,7 @@ HEAT3 = "#F7A04F"
 HEAT4 = "#B8520A"
 HEAT_SCALE = (HEAT0, HEAT1, HEAT2, HEAT3, HEAT4)
 
-# --- Типографическая шкала (pt) ---
-FS_CAPTION = 8.5
-FS_BODY = 10
-FS_SECTION = 12
-FS_KPI = 16
-FS_TITLE = 20
-
-# --- Отступы, радиусы, высоты (px, шаг 4) ---
-SP_1, SP_2, SP_3, SP_4, SP_6 = 4, 8, 12, 16, 24
-RADIUS_SM, RADIUS_MD, RADIUS_LG = 6, 8, 12
-ROW_H_COMFORTABLE, ROW_H_COMPACT = 46, 34
+ROW_H_COMPACT = 34
 
 _ICONS_DIR = BUNDLE_ROOT / "resources" / "icons"
 _ICON_CHEVRON_DOWN = (_ICONS_DIR / "chevron_down.svg").as_posix()
@@ -500,100 +490,7 @@ QFrame#sidebar {{
     border-right: 1px solid {BORDER};
 }}
 
-QLabel#brand {{
-    font-size: 16pt;
-    font-weight: 700;
-    color: {NAVY};
-}}
-
-QLabel#brandMark {{
-    background: {ACCENT};
-    color: white;
-    border-radius: 9px;
-    font-weight: 800;
-    font-size: 13pt;
-    min-width: 34px;
-    max-width: 34px;
-    min-height: 34px;
-    max-height: 34px;
-    qproperty-alignment: AlignCenter;
-}}
-
-QLabel#navSection {{
-    color: {FAINT};
-    font-size: 8.5pt;
-    font-weight: 600;
-    padding: 14px 12px 4px;
-}}
-
-QPushButton#brandNavButton {{
-    background: transparent;
-    border: 1.5px solid transparent;
-    border-radius: 10px;
-    padding: 8px 10px;
-    text-align: left;
-    font-size: 14pt;
-    font-weight: 800;
-    color: {NAVY};
-}}
-
-QPushButton#brandNavButton:hover {{
-    background: {SURFACE_SUBTLE};
-    border-color: {BORDER};
-}}
-
-QPushButton#brandNavButton:checked {{
-    background: {ACCENT_BG};
-    border-color: {ACCENT};
-    color: {ACCENT};
-}}
-
-QPushButton#navButton {{
-    color: {TEXT_NAV};
-    background: transparent;
-    border: 0;
-    border-radius: 8px;
-    text-align: left;
-    padding: 10px 12px;
-    font-weight: 500;
-}}
-
-QPushButton#navButton:hover {{
-    background: {SURFACE_SUBTLE};
-    color: {NAVY};
-}}
-
-QPushButton#navButton:checked {{
-    background: {ACCENT_BG};
-    color: {ACCENT};
-    font-weight: 700;
-}}
-
-QLabel#sideFooter {{
-    color: {FAINT};
-    font-size: 8.5pt;
-    padding: 4px 12px;
-}}
-
-/* ---------- Верхняя панель ---------- */
-
-QFrame#topbar {{
-    background: white;
-    border-bottom: 1px solid {BORDER};
-}}
-
-QLineEdit#search {{
-    background: {BG};
-    border: 1px solid {BORDER};
-    border-radius: 9px;
-    padding: 8px 12px;
-    min-width: 260px;
-}}
-
-QLineEdit#search:focus {{
-    border: 1px solid {ACCENT};
-    background: white;
-}}
+/* ---------- Кнопки ---------- */
 
 QPushButton#primaryBtn {{
     background: {ACCENT};
@@ -722,22 +619,7 @@ QPushButton#ghostBtn:hover {{
     color: {NAVY};
 }}
 
-/* ---------- Бейджи статуса и встроенные предупреждения ---------- */
-
-QLabel#statusBadge {{
-    border-radius: 9px;
-    padding: 2px 9px;
-    font-size: 8.5pt;
-    font-weight: 600;
-    background: {SURFACE_SUBTLE};
-    color: {TEXT_NAV};
-}}
-
-QLabel#statusBadge[tone="success"] {{ background: #E7F6EC; color: {GREEN_HOVER}; }}
-QLabel#statusBadge[tone="warning"] {{ background: #FEF3C7; color: #92400E; }}
-QLabel#statusBadge[tone="danger"] {{ background: {DANGER_BG}; color: {DANGER_TEXT}; }}
-QLabel#statusBadge[tone="info"] {{ background: #E0EAFF; color: #1D4ED8; }}
-QLabel#statusBadge[tone="accent"] {{ background: {ACCENT_SOFT}; color: #C2410C; }}
+/* ---------- Встроенные предупреждения ---------- */
 
 QFrame#inlineAlert {{
     border-radius: 9px;
@@ -787,12 +669,6 @@ QLabel#cardTitle {{
     color: {NAVY};
 }}
 
-QLabel#kpiValue {{
-    font-size: 16pt;
-    font-weight: 700;
-    color: {NAVY};
-}}
-
 QLabel#datePill {{
     background: white;
     border: 1px solid {BORDER};
@@ -835,25 +711,6 @@ QHeaderView::section {{
     border: none;
     border-bottom: 1px solid {BORDER};
     font-weight: 600;
-}}
-
-/* ---------- Уведомления ---------- */
-
-QFrame#alert {{
-    background: {DANGER_BG};
-    border: 1px solid {DANGER_BORDER};
-    border-radius: 9px;
-}}
-
-QLabel#alertText {{
-    color: {DANGER_TEXT};
-}}
-
-QPushButton#alertClose {{
-    background: transparent;
-    border: 0;
-    color: {DANGER_TEXT};
-    font-size: 12pt;
 }}
 
 /* ---------- Чипы и ссылки ---------- */

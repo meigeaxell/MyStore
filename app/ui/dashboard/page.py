@@ -16,15 +16,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.database.engine import SessionLocal
-from app.services.dashboard_service import DashboardService
 from app.services.settings_service import SettingsService
 from app.ui import theme
 from app.ui.dashboard.cache import DashboardCache
+from app.ui.dashboard.dialogs import LowStockDialog, StockValuationByCategoryDialog
 from app.ui.dashboard.loader import DashboardLoadTask
 from app.ui.dashboard.models import DashboardData
 from app.ui.dashboard.state import DashboardState
-from app.ui.dashboard.timescale import TIMELINE_META, build_timescale
+from app.ui.dashboard.timescale import TIMELINE_META
 from app.ui.dashboard.widgets.analytics_cards import (
     AlertBanner,
     PlanProgressCard,
@@ -35,7 +34,6 @@ from app.ui.dashboard.widgets.analytics_cards import (
 )
 from app.ui.dashboard.widgets.chart_card import ChartCard
 from app.ui.dashboard.widgets.kpi_card import KpiCard
-from app.ui.dashboard_page import LowStockDialog, StockValuationByCategoryDialog
 from app.ui.widgets import make_button, make_icon_button, money_str
 
 
@@ -290,17 +288,6 @@ class NewDashboardPage(QWidget):
             self._cache.invalidate()
         self._trigger_load(force=force)
 
-    def load_sync(self) -> DashboardData:
-        """Синхронная загрузка (удобно для тестов и мгновенного рендера)."""
-        scale = build_timescale(self.state.level, self.state.focus_date)
-        rate = SettingsService.get_default_exchange_rate()
-        cfg = SettingsService.get_dashboard_analytics_config()
-        with SessionLocal() as session:
-            data = DashboardService.load(session=session, scale=scale, exchange_rate=rate, analytics_cfg=cfg)
-        self._cache.put(self._cache_key(), data)
-        self._apply_data(data, animate=False)
-        return data
-
     def _trigger_load(self, force: bool = False) -> None:
         key = self._cache_key()
         if not force:
@@ -311,6 +298,7 @@ class NewDashboardPage(QWidget):
 
         self._request_seq += 1
         req_id = self._request_seq
+        self._pending_cache_key = key
         self._loading_lbl.setVisible(True)
         self._err_bar.setVisible(False)
 
@@ -324,7 +312,7 @@ class NewDashboardPage(QWidget):
             return
         self._loading_lbl.setVisible(False)
         self._err_bar.setVisible(False)
-        self._cache.put(self._cache_key(), data)
+        self._cache.put(getattr(self, "_pending_cache_key", self._cache_key()), data)
         self._apply_data(data, animate=True)
 
     def _on_failed(self, req_id: int, err_text: str) -> None:

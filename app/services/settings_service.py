@@ -251,15 +251,6 @@ class SettingsService:
         SettingsService.set_many({"sidebar_mode": clean})
 
     @staticmethod
-    def get_use_new_dashboard() -> bool:
-        """Включает новую главную панель (по умолчанию выключена до приёмки)."""
-        return SettingsService.get("use_new_dashboard", "0").strip().lower() in ("1", "true", "yes")
-
-    @staticmethod
-    def set_use_new_dashboard(enabled: bool) -> None:
-        SettingsService.set_many({"use_new_dashboard": "1" if enabled else "0"})
-
-    @staticmethod
     def get_dashboard_analytics_config() -> dict:
         """Параметры аналитики новой главной: runway, slow_stock, monthly_sales_plan_tmt."""
         cfg = SettingsService.get_all()

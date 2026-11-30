@@ -38,21 +38,10 @@ from app.services.settings_service import SettingsService
 
 logger = logging.getLogger("mobilestore.mobile_protocol")
 
+from app.config import APP_VERSION
+
 PROTOCOL_VERSION = 1
-
-_TK_FOLD_TABLE = str.maketrans({
-    "ä": "a", "ö": "o", "ü": "u", "ý": "y", "ž": "z", "ň": "n", "ş": "s", "ç": "c",
-    "Ä": "a", "Ö": "o", "Ü": "u", "Ý": "y", "Ž": "z", "Ň": "n", "Ş": "s", "Ç": "c",
-})
-
-
-def _norm_search(text: str | None) -> str:
-    return (text or "").strip().lower().translate(_TK_FOLD_TABLE)
-
-
-def _matches_words(haystack_norm: str, query_words: list[str]) -> bool:
-    return all(w in haystack_norm for w in query_words)
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = APP_VERSION
 
 MUTATING_COMMANDS = {
     "add_to_sale",
@@ -84,20 +73,9 @@ def validate_imei_luhn(imei: str) -> bool:
 
 def _levenshtein_distance(a: str, b: str) -> int:
     """Расстояние Левенштейна между двумя строками (для нечёткого сопоставления IMEI / S/N)."""
-    if a == b:
-        return 0
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        curr = [i]
-        for j, cb in enumerate(b, 1):
-            cost = 0 if ca == cb else 1
-            curr.append(min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost))
-        prev = curr
-    return prev[-1]
+    from rapidfuzz.distance import Levenshtein
+
+    return int(Levenshtein.distance(a, b))
 
 
 def _fuzzy_code_similarity(scanned: str, target: str) -> tuple[int, int, int]:
@@ -280,10 +258,10 @@ class MobileProtocolProcessor:
                 make_error(request_id, "VALIDATION_ERROR", str(err)),
                 f"Barlag ýalňyşlygy ({msg_type}): {err}",
             )
-        except (IntegrityError, SQLAlchemyError) as err:
+        except (IntegrityError, SQLAlchemyError):
             logger.exception("Database error in mobile protocol %s", msg_type)
             return (
-                make_error(request_id, "INTERNAL_ERROR", f"Maglumat bazasynyň ýalňyşlygy: {err}"),
+                make_error(request_id, "INTERNAL_ERROR", "Maglumat bazasynyň içki ýalňyşlygy."),
                 f"Baza ýalňyşlygy ({msg_type})",
             )
 
@@ -304,7 +282,9 @@ class MobileProtocolProcessor:
                 make_error(request_id, "VALIDATION_ERROR", "Enjamyň device_id belgisini görkeziň.", "auth_error"),
                 "auth ýalňyşlygy: boş device_id",
             )
-        if not token or token != expected:
+        import hmac
+
+        if not token or not hmac.compare_digest(token, expected):
             return (
                 make_error(request_id, "UNAUTHORIZED", "Birikme PIN kody nädogry.", "auth_error"),
                 f"«{device_name}» enjamdan nädogry PIN",
@@ -759,7 +739,7 @@ class MobileProtocolProcessor:
         raw_price = payload.get("unit_price")
         try:
             unit_price = Decimal(str(raw_price))
-            if unit_price <= Decimal("0.00"):
+            if not unit_price.is_finite() or unit_price <= Decimal("0.00"):
                 raise ValueError
         except (InvalidOperation, ValueError, TypeError):
             return (
@@ -781,7 +761,7 @@ class MobileProtocolProcessor:
             prod = session.get(Product, int(product_id))
             if not prod or not prod.is_active:
                 return make_error(request_id, "NOT_FOUND", "Haryt tapylmady ýa-da öçürilen."), "Haryt tapylmady"
-            if prod.stock_quantity < qty:
+            if not getattr(prod, "is_service", False) and prod.stock_quantity < qty:
                 return (
                     make_error(request_id, "OUT_OF_STOCK", f"Skladda «{prod.name}» harydy ýeterlik däl."),
                     f"Galyndy ýok: {prod.name}",
@@ -1172,16 +1152,41 @@ class MobileProtocolProcessor:
         if not product_id:
             return make_error(request_id, "VALIDATION_ERROR", "product_id görkeziň."), "product_id ýok"
 
+        with SessionLocal() as session:
+            existing = session.get(Product, int(product_id))
+            if existing is None:
+                return make_error(request_id, "NOT_FOUND", "Haryt tapylmady."), "Haryt tapylmady"
+
         product = save_product(
             product_id=int(product_id),
-            name=str(payload.get("name") or ""),
-            category_id=int(payload["category_id"]) if payload.get("category_id") is not None else None,
-            brand=str(payload.get("brand") or ""),
-            model=str(payload.get("model") or ""),
-            specification=str(payload.get("specification") or ""),
-            stock_quantity=int(payload.get("stock_quantity") or 0),
-            min_stock_quantity=int(payload.get("min_stock_quantity") or 0),
-            barcode=str(payload.get("barcode") or "").strip() or None,
+            name=str(payload["name"]) if "name" in payload and payload["name"] is not None else existing.name,
+            category_id=(
+                int(payload["category_id"])
+                if payload.get("category_id") is not None
+                else existing.category_id
+            ),
+            brand=str(payload["brand"]) if "brand" in payload and payload["brand"] is not None else (existing.brand or ""),
+            model=str(payload["model"]) if "model" in payload and payload["model"] is not None else (existing.model or ""),
+            specification=(
+                str(payload["specification"])
+                if "specification" in payload and payload["specification"] is not None
+                else (existing.specification or "")
+            ),
+            stock_quantity=(
+                int(payload["stock_quantity"])
+                if payload.get("stock_quantity") is not None
+                else int(existing.stock_quantity or 0)
+            ),
+            min_stock_quantity=(
+                int(payload["min_stock_quantity"])
+                if payload.get("min_stock_quantity") is not None
+                else int(existing.min_stock_quantity or 0)
+            ),
+            barcode=(
+                (str(payload["barcode"]).strip() or None)
+                if "barcode" in payload
+                else existing.barcode
+            ),
         )
         raw_cost = payload.get("unit_cost")
         if raw_cost is not None and Decimal(str(raw_cost)) > 0:

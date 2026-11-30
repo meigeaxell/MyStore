@@ -6,20 +6,19 @@
     ./reset_db.sh
 """
 import argparse
-import shutil
 import sys
-from datetime import datetime
 
 from alembic import command
 from alembic.config import Config
 
 from app.config import (
     BACKUP_DIR,
+    BUNDLE_ROOT,
     DATABASE_PATH,
-    PROJECT_ROOT,
     ensure_app_directories,
 )
 from app.database.engine import engine
+from app.services.backup_service import BackupService
 
 
 def reset_database(skip_confirm: bool = False, clear_backups: bool = False) -> int:
@@ -36,14 +35,16 @@ def reset_database(skip_confirm: bool = False, clear_backups: bool = False) -> i
             print("Отменено пользователем.")
             return 0
 
-    engine.dispose()
-
-    # Создаём страховочную копию перед удалением, если база существует и не выбран флаг очистки бэкапов
+    # Создаём консистентную страховочную копию через SQLite Backup API (включая WAL)
     if DATABASE_PATH.exists() and not clear_backups:
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        safety_path = BACKUP_DIR / f"pre_reset_safety_{stamp}.db"
-        shutil.copy2(DATABASE_PATH, safety_path)
+        safety_path = BackupService.create_backup(
+            target_dir=BACKUP_DIR,
+            prefix="pre_reset_safety",
+            apply_retention=False,
+        )
         print(f"✔ Создана страховочная резервная копия: {safety_path}")
+
+    engine.dispose()
 
     # Удаляем только файлы базы данных SQLite
     for suffix in ("", "-wal", "-shm"):
@@ -59,8 +60,8 @@ def reset_database(skip_confirm: bool = False, clear_backups: bool = False) -> i
         print(f"✔ Удалено старых резервных копий: {removed}")
 
     # Применяем миграции Alembic для создания чистой структуры таблиц
-    alembic_cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
-    alembic_cfg.set_main_option("script_location", str(PROJECT_ROOT / "migrations"))
+    alembic_cfg = Config(str(BUNDLE_ROOT / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BUNDLE_ROOT / "migrations"))
     command.upgrade(alembic_cfg, "head")
 
     print("\n✔ База данных MobileStore успешно сброшена и готова к работе с чистого листа!")

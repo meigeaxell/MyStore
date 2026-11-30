@@ -1,6 +1,7 @@
 """Локальный WebSocket-сервер MobileStore на базе PySide6.QtWebSockets (без внешних зависимостей)."""
 import json
 import logging
+import time
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -54,6 +55,7 @@ class MobileWebSocketServer(QObject):
 
         self._clients: dict[QWebSocket, dict[str, Any]] = {}
         self._recent_logs: list[str] = []
+        self._auth_failures: dict[str, tuple[int, float]] = {}
         self._port: int = SettingsService.get_mobile_server_port()
 
     @property
@@ -170,6 +172,10 @@ class MobileWebSocketServer(QObject):
             client = self._server.nextPendingConnection()
             if client is None:
                 continue
+            if len(self._clients) >= 20:
+                client.close()
+                client.deleteLater()
+                continue
             peer_ip = client.peerAddress().toString().removeprefix("::ffff:")
 
             now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
@@ -209,6 +215,11 @@ class MobileWebSocketServer(QObject):
 
         info["last_seen"] = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
 
+        if len(raw_message) > 1_048_576:
+            resp = make_error("", "PAYLOAD_TOO_LARGE", "Paket ölçegi çäkden uly.")
+            client.sendTextMessage(json.dumps(resp, ensure_ascii=False))
+            return
+
         try:
             parsed = json.loads(raw_message)
         except json.JSONDecodeError:
@@ -217,32 +228,77 @@ class MobileWebSocketServer(QObject):
             self._log(f"{info['ip']} salgydan nädogry JSON")
             return
 
+        if not isinstance(parsed, dict):
+            resp = make_error("", "INVALID_JSON", "JSON paketi obýekt bolmaly.")
+            client.sendTextMessage(json.dumps(resp, ensure_ascii=False))
+            self._log(f"{info['ip']} salgydan nädogry JSON görnüşi")
+            return
+
         msg_type = str(parsed.get("type") or "")
+        peer_ip = info["ip"]
+        if msg_type == "auth":
+            fail_cnt, locked_until = self._auth_failures.get(peer_ip, (0, 0.0))
+            if locked_until > time.monotonic():
+                resp = make_error(
+                    str(parsed.get("request_id") or ""),
+                    "RATE_LIMITED",
+                    "Köp nädogry synanyşyk. 30 sekuntdan gaýtadan synanyşyň.",
+                    "auth_error",
+                )
+                client.sendTextMessage(json.dumps(resp, ensure_ascii=False))
+                return
+
         if msg_type == "queue_incoming_item" and isinstance(parsed.get("payload"), dict):
             parsed["payload"].setdefault("device_name", info["device_name"])
 
+        payload_obj = parsed.get("payload") if isinstance(parsed.get("payload"), dict) else {}
+        reconnecting_dev_id = (
+            str(payload_obj.get("device_id") or parsed.get("device_id") or "").strip()
+            if msg_type == "auth"
+            else ""
+        )
+        replacing_existing = bool(
+            reconnecting_dev_id
+            and any(
+                s is not client and ci.get("authenticated") and ci.get("device_id") == reconnecting_dev_id
+                for s, ci in self._clients.items()
+            )
+        )
         auth_count = sum(1 for c in self._clients.values() if c["authenticated"])
+        delta = 0 if (info["authenticated"] or replacing_existing) else 1
         response, log_line = self.processor.handle_message(
             message=parsed,
             is_authenticated=bool(info["authenticated"]),
-            connected_count=auth_count + (0 if info["authenticated"] else 1),
+            connected_count=auth_count + delta,
         )
-        if msg_type == "auth" and response.get("ok"):
-            payload = parsed.get("payload") or {}
-            dev_id = str(payload.get("device_id") or parsed.get("device_id") or "").strip()
-            dev_name = str(payload.get("device_name") or "Android Scanner").strip()
-            app_ver = str(payload.get("app_version") or "1.0").strip()
+        if msg_type == "auth":
+            if response.get("ok"):
+                self._auth_failures.pop(peer_ip, None)
+                dev_id = reconnecting_dev_id
+                dev_name = str(payload_obj.get("device_name") or "Android Scanner").strip()
+                app_ver = str(payload_obj.get("app_version") or "1.0").strip()
 
-            # Закрываем устаревший сокет с тем же device_id при переподключении
-            for other_sock, other_info in list(self._clients.items()):
-                if other_sock is not client and other_info.get("device_id") == dev_id:
-                    other_sock.close()
+                # Закрываем устаревший сокет с тем же device_id при переподключении
+                for other_sock, other_info in list(self._clients.items()):
+                    if other_sock is not client and other_info.get("device_id") == dev_id:
+                        self._clients.pop(other_sock, None)
+                        try:
+                            other_sock.disconnected.disconnect()
+                        except (RuntimeError, TypeError):
+                            pass
+                        other_sock.close()
+                        other_sock.deleteLater()
 
-            info["device_id"] = dev_id
-            info["device_name"] = dev_name
-            info["app_version"] = app_ver
-            info["authenticated"] = True
-            self.devicesChanged.emit(self.get_connected_devices())
+                info["device_id"] = dev_id
+                info["device_name"] = dev_name
+                info["app_version"] = app_ver
+                info["authenticated"] = True
+                self.devicesChanged.emit(self.get_connected_devices())
+            elif response.get("error", {}).get("code") == "UNAUTHORIZED":
+                fail_cnt, _ = self._auth_failures.get(peer_ip, (0, 0.0))
+                fail_cnt += 1
+                locked_until = time.monotonic() + 30.0 if fail_cnt >= 5 else 0.0
+                self._auth_failures[peer_ip] = (0 if fail_cnt >= 5 else fail_cnt, locked_until)
 
         client.sendTextMessage(json.dumps(response, ensure_ascii=False))
 

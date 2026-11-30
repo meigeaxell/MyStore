@@ -15,11 +15,7 @@ from app.models.stock_item import StockItem
 from app.services.cash_service import _decimal, _money, _validate_rate
 from app.services.purchase_service import (
     PERSONAL_SOURCE_LABEL,
-    _get_supplier_debt_amount,
     is_personal_source_purchase,
-)
-from app.services.purchase_service import (
-    _get_paid_amount as _get_purchase_paid_amount,
 )
 from app.services.sales_service import SalesService, _convert_currency
 
@@ -130,13 +126,18 @@ class ReportService:
         cost_by_sale: dict[int, Decimal] = {}
         profit_by_sale: dict[int, Decimal] = {}
         if sale_ids:
-            si_rows = session.execute(
-                select(SaleItem, Product, Category.name)
-                .join(Product, SaleItem.product_id == Product.id)
-                .outerjoin(Category, Product.category_id == Category.id)
-                .where(SaleItem.sale_id.in_(sale_ids))
-                .order_by(SaleItem.id.asc())
-            ).all()
+            si_rows = []
+            for i in range(0, len(sale_ids), 400):
+                chunk = sale_ids[i : i + 400]
+                si_rows.extend(
+                    session.execute(
+                        select(SaleItem, Product, Category.name)
+                        .join(Product, SaleItem.product_id == Product.id)
+                        .outerjoin(Category, Product.category_id == Category.id)
+                        .where(SaleItem.sale_id.in_(chunk))
+                        .order_by(SaleItem.id.asc())
+                    ).all()
+                )
             for si, prod, cat_name in si_rows:
                 qty_i = int(si.quantity or 0)
                 units_by_sale[si.sale_id] = units_by_sale.get(si.sale_id, 0) + qty_i
@@ -144,9 +145,12 @@ class ReportService:
                 if sale_obj is not None:
                     s_cur = (sale_obj.currency or "TMT").strip().upper()
                     s_rate = _validate_rate(sale_obj.exchange_rate or Decimal("1.0000"))
+                    item_cur = (si.currency or s_cur).strip().upper()
                     c_cur = (si.cost_currency or s_cur).strip().upper()
-                    line_rev = _decimal(si.unit_price) * qty_i - _decimal(si.discount)
-                    line_cost = _convert_currency(_decimal(si.unit_cost), c_cur, s_cur, s_rate) * qty_i
+                    c_rate = _validate_rate(si.cost_exchange_rate or s_rate)
+                    raw_rev = _decimal(si.unit_price) * qty_i - _decimal(si.discount)
+                    line_rev = _convert_currency(raw_rev, item_cur, s_cur, s_rate)
+                    line_cost = _money(_convert_currency(_decimal(si.unit_cost) * qty_i, c_cur, s_cur, c_rate))
                     cost_by_sale[si.sale_id] = _money(cost_by_sale.get(si.sale_id, Decimal("0.00")) + line_cost)
                     profit_by_sale[si.sale_id] = _money(
                         profit_by_sale.get(si.sale_id, Decimal("0.00")) + (line_rev - line_cost)
@@ -159,13 +163,15 @@ class ReportService:
                 qty_part = f" ×{si.quantity}" if int(si.quantity or 1) > 1 else ""
                 items_by_sale.setdefault(si.sale_id, []).append(f"{prod.name}{meta}{qty_part}")
 
+        sale_bals = SalesService.batch_sale_balances(session, sales)
         for sale in sales:
             cur = sale.currency.strip().upper()
             if cur not in summary:
                 continue
 
             total = _money(_decimal(sale.total_amount))
-            paid = SalesService.get_sale_paid_amount(session, sale)
+            bal = sale_bals.get(sale.id)
+            paid = bal["paid"] if bal else Decimal("0.00")
             sale_units = units_by_sale.get(sale.id, 0)
             sale_cost = cost_by_sale.get(sale.id, Decimal("0.00"))
             sale_profit = profit_by_sale.get(sale.id, Decimal("0.00"))
@@ -180,8 +186,12 @@ class ReportService:
             else:
                 active_count += 1
                 units_sold += sale_units
-                cust_debt = SalesService.get_customer_debt(session, sale)
-                prof_ratio, _ = ReportService._simurg_profit_recognition(session, sale)
+                cust_debt = bal["customer_debt"] if bal else Decimal("0.00")
+                if bool(getattr(sale, "is_simurg", False)):
+                    paid_wo = bal["paid_with_write_off"] if bal else Decimal("0.00")
+                    prof_ratio = min(Decimal(1), paid_wo / total) if (paid_wo > 0 and total > 0) else Decimal(0)
+                else:
+                    prof_ratio = Decimal(1)
                 sale_profit = _money(sale_profit * prof_ratio)
                 summary[cur]["revenue"] = _money(summary[cur]["revenue"] + total)
                 summary[cur]["gross_profit"] = _money(summary[cur]["gross_profit"] + sale_profit)
@@ -246,9 +256,9 @@ class ReportService:
             .order_by(Sale.sale_date.desc(), SaleItem.id.asc())
         )
         if date_from is not None:
-            stmt = stmt.where((Sale.sale_date >= date_from) | (Sale.is_simurg.is_(True)))
+            stmt = stmt.where(Sale.sale_date >= date_from)
         if date_to is not None:
-            stmt = stmt.where((Sale.sale_date <= date_to) | (Sale.is_simurg.is_(True)))
+            stmt = stmt.where(Sale.sale_date <= date_to)
         if currency_filter and currency_filter in ("USD", "TMT"):
             stmt = stmt.where(Sale.currency == currency_filter)
 
@@ -355,13 +365,14 @@ class ReportService:
                     sale_rate,
                 )
                 cost_rate = _validate_rate(s_item.cost_exchange_rate or sale_rate)
-                unit_cost_doc = _convert_currency(
-                    _decimal(s_item.unit_cost),
-                    s_item.cost_currency,
-                    doc_cur,
-                    cost_rate,
+                cogs_doc = _money(
+                    _convert_currency(
+                        _decimal(s_item.unit_cost) * qty,
+                        s_item.cost_currency,
+                        doc_cur,
+                        cost_rate,
+                    )
                 )
-                cogs_doc = _money(unit_cost_doc * qty)
 
             if prof_ratio < Decimal(1):
                 selling_price_doc = _money(selling_price_doc * prof_ratio)
@@ -630,15 +641,46 @@ class ReportService:
 
         stock_rows = session.execute(stmt).all()
         q = (search_query or "").strip().lower()
+        filtered_rows = [
+            (st, product)
+            for st, product in stock_rows
+            if not q
+            or q in f"{st.imei1} {st.imei2 or ''} {st.serial_number or ''} {product.name} {product.sku}".lower()
+        ]
+
+        # Пакетно подгружаем закупки, активные продажи и обмены для всех найденных устройств
+        purchase_ids = sorted({st.purchase_id for st, _ in filtered_rows if st.purchase_id})
+        purchase_map: dict[int, Purchase] = {}
+        for i in range(0, len(purchase_ids), 400):
+            for p in session.scalars(select(Purchase).where(Purchase.id.in_(purchase_ids[i : i + 400]))).all():
+                purchase_map[p.id] = p
+
+        active_sales_by_st: dict[int, tuple[SaleItem, Sale]] = {}
+        active_sales_by_imei: dict[str, tuple[SaleItem, Sale]] = {}
+        if filtered_rows:
+            for si, sale in session.execute(
+                select(SaleItem, Sale)
+                .join(Sale, SaleItem.sale_id == Sale.id)
+                .where(Sale.status != "cancelled", (SaleItem.stock_item_id.is_not(None)) | (SaleItem.imei.is_not(None)))
+                .order_by(Sale.sale_date.desc())
+            ).all():
+                if si.stock_item_id and si.stock_item_id not in active_sales_by_st:
+                    active_sales_by_st[si.stock_item_id] = (si, sale)
+                if si.imei and si.imei not in active_sales_by_imei:
+                    active_sales_by_imei[si.imei] = (si, sale)
+
+        ex_by_st: dict[int, DeviceExchange] = {}
+        ex_by_imei: dict[str, DeviceExchange] = {}
+        if filtered_rows:
+            for ex in session.scalars(select(DeviceExchange).order_by(DeviceExchange.exchange_date.desc())).all():
+                if ex.new_stock_item_id and ex.new_stock_item_id not in ex_by_st:
+                    ex_by_st[ex.new_stock_item_id] = ex
+                if ex.new_imei and ex.new_imei not in ex_by_imei:
+                    ex_by_imei[ex.new_imei] = ex
 
         results = []
-        for st, product in stock_rows:
-            if q:
-                hay = f"{st.imei1} {st.imei2 or ''} {st.serial_number or ''} {product.name} {product.sku}".lower()
-                if q not in hay:
-                    continue
-
-            purchase = session.get(Purchase, st.purchase_id) if st.purchase_id else None
+        for st, product in filtered_rows:
+            purchase = purchase_map.get(st.purchase_id) if st.purchase_id else None
             purchase_date = purchase.purchase_date if purchase else st.created_at
             supplier_name = (
                 (purchase.supplier_name or f"Alyş №{purchase.id}")
@@ -648,27 +690,14 @@ class ReportService:
             cost_amt = _money(_decimal(st.unit_cost or 0))
             cost_cur = (st.cost_currency or (purchase.currency if purchase else "USD")).strip().upper()
 
-            # Ищем последнюю активную продажу этого IMEI
-            active_sale_row = session.execute(
-                select(SaleItem, Sale)
-                .join(Sale, SaleItem.sale_id == Sale.id)
-                .where(
-                    Sale.status != "cancelled",
-                    (SaleItem.stock_item_id == st.id)
-                    | (SaleItem.imei == st.imei1)
-                    | ((SaleItem.imei == st.imei2) if st.imei2 else False),
-                )
-                .order_by(Sale.sale_date.desc())
-            ).first()
-
-            # Также проверим, не было ли устройство выдано как замена в DeviceExchange
-            issued_exchange = session.scalar(
-                select(DeviceExchange)
-                .where(
-                    (DeviceExchange.new_stock_item_id == st.id)
-                    | (DeviceExchange.new_imei == st.imei1)
-                )
-                .order_by(DeviceExchange.exchange_date.desc())
+            active_sale_row = (
+                active_sales_by_st.get(st.id)
+                or (active_sales_by_imei.get(st.imei1) if st.imei1 else None)
+                or (active_sales_by_imei.get(st.imei2) if st.imei2 else None)
+            )
+            issued_exchange = (
+                ex_by_st.get(st.id)
+                or (ex_by_imei.get(st.imei1) if st.imei1 else None)
             )
 
             sale_date = None
@@ -896,9 +925,12 @@ class ReportService:
     @staticmethod
     def get_supplier_report(session: Session, search_query: str = "") -> list[dict]:
         """Отчет по поставщикам (Раздел 7.7)."""
+        from app.services.purchase_service import batch_purchase_paid_and_refunded
+
         purchases = session.scalars(
             select(Purchase).order_by(Purchase.purchase_date.desc())
         ).all()
+        paid_map, ref_map = batch_purchase_paid_and_refunded(session, purchases)
 
         # Подсчет поставленных единиц/устройств по закупкам
         p_items = session.scalars(select(PurchaseItem)).all()
@@ -936,11 +968,12 @@ class ReportService:
             s = suppliers[name]
             cur = pur.currency.strip().upper()
             total = _money(_decimal(pur.total_amount))
-            paid = _get_purchase_paid_amount(session, pur)
+            paid = paid_map.get(pur.id, Decimal("0.00"))
+            refunded = ref_map.get(pur.id, Decimal("0.00"))
 
             if pur.status == "cancelled":
                 s["cancelled_purchases"] += 1
-                sup_debt = Decimal("0.00") if is_personal else _get_supplier_debt_amount(session, pur)
+                sup_debt = Decimal("0.00") if is_personal else max(Decimal("0.00"), _money(paid - refunded))
                 if cur == "USD":
                     s["supplier_owes_usd"] = _money(s["supplier_owes_usd"] + sup_debt)
                 elif cur == "TMT":
@@ -964,6 +997,7 @@ class ReportService:
     def get_customer_report(session: Session, search_query: str = "") -> list[dict]:
         """Отчет по клиентам (Раздел 7.8)."""
         sales = session.scalars(select(Sale).order_by(Sale.sale_date.desc())).all()
+        sale_bals = SalesService.batch_sale_balances(session, sales)
         exchanges = session.scalars(select(DeviceExchange)).all()
         ex_count_by_sale: dict[int, int] = {}
         for ex in exchanges:
@@ -1001,18 +1035,19 @@ class ReportService:
             c["exchanges_count"] += ex_count_by_sale.get(sale.id, 0)
             cur = sale.currency.strip().upper()
             total = _money(_decimal(sale.total_amount))
-            paid = SalesService.get_sale_paid_amount(session, sale)
+            bal = sale_bals.get(sale.id)
+            paid = bal["paid"] if bal else Decimal("0.00")
 
             if sale.status == "cancelled":
                 c["cancelled_sales"] += 1
-                s_owes = SalesService.get_store_debt_to_customer(session, sale)
+                s_owes = bal["store_debt"] if bal else Decimal("0.00")
                 if cur == "USD":
                     c["store_owes_usd"] = _money(c["store_owes_usd"] + s_owes)
                 elif cur == "TMT":
                     c["store_owes_tmt"] = _money(c["store_owes_tmt"] + s_owes)
             else:
                 c["active_sales"] += 1
-                c_debt = SalesService.get_customer_debt(session, sale)
+                c_debt = bal["customer_debt"] if bal else Decimal("0.00")
                 if cur == "USD":
                     c["total_usd"] = _money(c["total_usd"] + total)
                     c["paid_usd"] = _money(c["paid_usd"] + paid)

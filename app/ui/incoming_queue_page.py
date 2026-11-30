@@ -33,7 +33,6 @@ from app.repositories.product_repository import (
     is_system_category_code,
     list_categories,
     list_distinct_brands_and_models,
-    list_distinct_phone_models,
 )
 from app.services.accessory_matcher import build_draft_suggestion, parse_box_ocr
 from app.services.incoming_queue_service import (
@@ -359,9 +358,11 @@ class CommitQueuedPhoneDialog(QDialog):
 
         self._build_ui()
         self._prefill()
-        self.model_input.setFocus()
+        self.form.model_input.setFocus()
 
     def _build_ui(self) -> None:
+        from app.ui.phone_form import PhoneFieldsForm
+
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(12)
@@ -380,102 +381,16 @@ class CommitQueuedPhoneDialog(QDialog):
             )
             root.addWidget(ocr_box)
 
-        form = QFormLayout()
-        form.setSpacing(10)
-
-        self.model_input = QLineEdit()
-        self.model_input.setPlaceholderText("Mysal: iPhone 16 Pro Max, Samsung S24 Ultra...")
-        try:
-            phone_models = list_distinct_phone_models()
-        except SQLAlchemyError:
-            phone_models = []
-        model_completer = QCompleter(phone_models, self)
-        model_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        model_completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        self.model_input.setCompleter(model_completer)
-        form.addRow("Model ady *:", self.model_input)
-
-        mem_color_row = QHBoxLayout()
-        self.memory_input = QLineEdit()
-        self.memory_input.setPlaceholderText("128GB, 256GB, 512GB...")
-        self.color_input = QLineEdit()
-        self.color_input.setPlaceholderText("Black, Natural Titanium...")
-        mem_color_row.addWidget(self.memory_input, 1)
-        mem_color_row.addWidget(QLabel("Reňk:"))
-        mem_color_row.addWidget(self.color_input, 1)
-        form.addRow("Ýat (GB/TB):", mem_color_row)
-
-        self.imei1_input = QLineEdit()
-        self.imei1_input.setPlaceholderText("Hökmany IMEI 1 (15 san)")
-        form.addRow("IMEI 1 *:", self.imei1_input)
-
-        imei2_sn_row = QHBoxLayout()
-        self.imei2_input = QLineEdit()
-        self.imei2_input.setPlaceholderText("IMEI 2 (hökmany däl)")
-        self.sn_input = QLineEdit()
-        self.sn_input.setPlaceholderText("Seriýa belgisi S/N")
-        imei2_sn_row.addWidget(self.imei2_input, 1)
-        imei2_sn_row.addWidget(QLabel("S/N:"))
-        imei2_sn_row.addWidget(self.sn_input, 1)
-        form.addRow("IMEI 2 / S/N:", imei2_sn_row)
-
-        cond_row = QHBoxLayout()
-        self.condition_combo = style_combo(QComboBox())
-        self.condition_combo.addItem("Täze", "new")
-        self.condition_combo.addItem("B/U (Ulanylan)", "used")
-        self.condition_combo.currentIndexChanged.connect(self._on_condition_changed)
-
-        self.category_badge = QLabel()
-        self.category_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        cond_row.addWidget(self.condition_combo, 1)
-        cond_row.addWidget(self.category_badge)
-        form.addRow("Ýagdaýy:", cond_row)
-
-        root.addLayout(form)
-
-        # Diňe B/U saýlananda görkezilýän bölüm
-        self.used_section = QFrame()
-        self.used_section.setStyleSheet(
-            f"QFrame {{ background: #FFF8F0; border: 1px solid {theme.ACCENT_SOFT}; border-radius: 10px; }}"
+        self.form = PhoneFieldsForm(
+            show_model=True,
+            show_category_badge=True,
+            show_currency_and_rate=True,
+            show_source=False,
+            show_notes=True,
+            default_rate=self.exchange_rate,
+            parent=self,
         )
-        used_form = QFormLayout(self.used_section)
-        used_form.setContentsMargins(14, 10, 14, 10)
-        used_form.setSpacing(8)
-
-        self.battery_input = QLineEdit()
-        self.battery_input.setPlaceholderText("Mysal: 89%")
-        used_form.addRow("Batareýa %:", self.battery_input)
-
-        self.cosmetic_input = QLineEdit()
-        self.cosmetic_input.setPlaceholderText("Mysal: Arassa, korpusda çyzyk ýok")
-        used_form.addRow("Umumy ýagdaýy:", self.cosmetic_input)
-
-        root.addWidget(self.used_section)
-
-        cost_form = QFormLayout()
-        cost_form.setSpacing(10)
-
-        cost_row = QHBoxLayout()
-        self.cost_spin = QDoubleSpinBox()
-        self.cost_spin.setRange(0.0, 10_000_000.0)
-        self.cost_spin.setDecimals(2)
-        self.currency_combo = style_combo(QComboBox())
-        self.currency_combo.addItems(["USD", "TMT"])
-        self.rate_spin = QDoubleSpinBox()
-        self.rate_spin.setRange(0.0001, 100_000.0)
-        self.rate_spin.setDecimals(4)
-        self.rate_spin.setValue(float(self.exchange_rate))
-        cost_row.addWidget(self.cost_spin, 1)
-        cost_row.addWidget(self.currency_combo)
-        cost_row.addWidget(QLabel("Kurs:"))
-        cost_row.addWidget(self.rate_spin)
-        cost_form.addRow("Öz bahasy:", cost_row)
-
-        self.notes_input = QLineEdit()
-        self.notes_input.setPlaceholderText("Goşmaça bellik (komplekt, guty, kepillik...)")
-        cost_form.addRow("Bellik:", self.notes_input)
-
-        root.addLayout(cost_form)
+        root.addWidget(self.form)
 
         if self.supplier_name:
             sup_txt = f"Üpjün ediji: {self.supplier_name}"
@@ -504,86 +419,59 @@ class CommitQueuedPhoneDialog(QDialog):
         model_hint = (self.item.get("model_hint") or "").strip()
         ocr_raw = (self.item.get("ocr_raw_text") or "").strip()
         if model_hint:
-            self.model_input.setText(model_hint)
+            self.form.model_input.setText(model_hint)
         elif ocr_raw:
             parsed = parse_box_ocr(ocr_raw)
             if parsed.device_model:
-                self.model_input.setText(parsed.device_model)
+                self.form.model_input.setText(parsed.device_model)
 
-        self.imei1_input.setText((self.item.get("imei1") or "").strip())
-        self.imei2_input.setText((self.item.get("imei2") or "").strip())
-        self.sn_input.setText((self.item.get("serial_number") or "").strip())
+        self.form.imei1_input.setText((self.item.get("imei1") or "").strip())
+        self.form.imei2_input.setText((self.item.get("imei2") or "").strip())
+        self.form.sn_input.setText((self.item.get("serial_number") or "").strip())
 
         cond = "used" if str(self.item.get("condition") or "new").lower() in ("used", "b/u") else "new"
-        idx = self.condition_combo.findData(cond)
+        idx = self.form.condition_combo.findData(cond)
         if idx >= 0:
-            self.condition_combo.setCurrentIndex(idx)
+            self.form.condition_combo.setCurrentIndex(idx)
 
-        self.cost_spin.setValue(float(self.item.get("unit_cost") or 0))
+        self.form.cost_spin.setValue(float(self.item.get("unit_cost") or 0))
         init_curr = (self.item.get("currency") or self.default_currency or "USD").upper()
         if init_curr in ("USD", "TMT"):
-            self.currency_combo.setCurrentText(init_curr)
-
-        self._on_condition_changed()
-
-    def _on_condition_changed(self) -> None:
-        is_used = self.condition_combo.currentData() == "used"
-        self.used_section.setVisible(is_used)
-        if is_used:
-            self.category_badge.setText("Kategoriýa: Telefon B/U")
-            self.category_badge.setStyleSheet(
-                f"background: {theme.ACCENT_BG}; color: {theme.ACCENT}; "
-                f"border: 1px solid {theme.ACCENT}; border-radius: 8px; "
-                "padding: 6px 12px; font-weight: 700; font-size: 9pt;"
-            )
-        else:
-            self.category_badge.setText("Kategoriýa: Telefon Täze")
-            self.category_badge.setStyleSheet(
-                f"background: #E7F6EC; color: {theme.GREEN}; "
-                f"border: 1px solid {theme.GREEN}; border-radius: 8px; "
-                "padding: 6px 12px; font-weight: 700; font-size: 9pt;"
-            )
-        self.adjustSize()
+            self.form.currency_combo.setCurrentText(init_curr)
+        self.form.sync_condition_ui()
 
     def _save(self) -> None:
-        model_name = self.model_input.text().strip()
-        imei1 = self.imei1_input.text().strip()
-        if not model_name:
+        vals = self.form.get_values()
+        if not vals["model_name"]:
             QMessageBox.warning(self, "Maglumatlary barlaň", "Telefon modeliniň adyny giriziň.")
-            self.model_input.setFocus()
+            self.form.model_input.setFocus()
             return
-        if not imei1:
+        if not vals["imei1"]:
             QMessageBox.warning(self, "Maglumatlary barlaň", "Hökmany IMEI 1 giriziň.")
-            self.imei1_input.setFocus()
+            self.form.imei1_input.setFocus()
             return
-
-        cond = self.condition_combo.currentData() or "new"
-        is_used = cond == "used"
-        cost_dec = Decimal(f"{self.cost_spin.value():.2f}")
-        curr = self.currency_combo.currentText().strip().upper() or "USD"
-        rate_dec = Decimal(f"{self.rate_spin.value():.4f}")
 
         try:
             commit_phone_item(
                 queue_id=int(self.item["id"]),
-                model_name=model_name,
-                imei1=imei1,
-                memory=self.memory_input.text().strip() or None,
-                color=self.color_input.text().strip() or None,
-                imei2=self.imei2_input.text().strip() or None,
-                serial_number=self.sn_input.text().strip() or None,
-                condition=cond,
-                battery_health=self.battery_input.text().strip() or None if is_used else None,
-                cosmetic_condition=self.cosmetic_input.text().strip() or None if is_used else None,
-                unit_cost=cost_dec,
-                currency=curr,
-                exchange_rate=rate_dec,
+                model_name=vals["model_name"],
+                imei1=vals["imei1"],
+                memory=vals["memory"],
+                color=vals["color"],
+                imei2=vals["imei2"],
+                serial_number=vals["serial_number"],
+                condition=vals["condition"],
+                battery_health=vals["battery_health"],
+                cosmetic_condition=vals["cosmetic_condition"],
+                unit_cost=vals["unit_cost"],
+                currency=vals["currency"],
+                exchange_rate=vals["exchange_rate"],
                 supplier_name=self.supplier_name or None,
                 paid_amount=self.paid_amount,
-                notes=self.notes_input.text().strip() or None,
+                notes=vals["notes"],
             )
-            self.committed_model = model_name
-            self.committed_imei1 = imei1
+            self.committed_model = vals["model_name"]
+            self.committed_imei1 = vals["imei1"]
             self.accept()
         except ValueError as err:
             QMessageBox.warning(self, "Maglumatlary barlaň", str(err))

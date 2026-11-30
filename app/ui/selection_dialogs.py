@@ -371,6 +371,7 @@ class InventorySelectorDialog(QDialog):
                 self.all_entries.append({
                     "product_id": prod.id,
                     "product_name": prod.name,
+                    "sku": prod.sku or "",
                     "brand": prod.brand or "",
                     "model": prod.model or "",
                     "reference": prod.specification or "",
@@ -411,6 +412,7 @@ class InventorySelectorDialog(QDialog):
                     self.all_entries.append({
                         "product_id": prod.id,
                         "product_name": prod.name,
+                        "sku": prod.sku or "",
                         "brand": prod.brand or "",
                         "model": prod.model or "",
                         "reference": prod.specification or "",

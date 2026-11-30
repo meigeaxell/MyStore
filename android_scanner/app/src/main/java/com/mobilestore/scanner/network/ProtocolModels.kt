@@ -82,17 +82,6 @@ data class ScanMultipleData(
 )
 
 @Serializable
-data class ImeiCheckResultData(
-    val imei1: String = "",
-    @SerialName("luhn_valid") val luhnValid: Boolean = false,
-    @SerialName("exists_in_db") val existsInDb: Boolean = false,
-    @SerialName("can_receive") val canReceive: Boolean = false,
-    @SerialName("existing_product") val existingProduct: String? = null,
-    @SerialName("existing_status") val existingStatus: String? = null,
-    val message: String = "",
-)
-
-@Serializable
 data class CatalogProductItem(
     val id: Int,
     val sku: String = "",
@@ -113,55 +102,6 @@ data class CatalogProductItem(
 data class CatalogListData(
     val products: List<CatalogProductItem> = emptyList(),
     val total: Int = 0,
-)
-
-@Serializable
-data class ProductDetailInfo(
-    val id: Int,
-    val sku: String = "",
-    val barcode: String = "",
-    val name: String = "",
-    @SerialName("category_id") val categoryId: Int? = null,
-    val brand: String = "",
-    val model: String = "",
-    val specification: String = "",
-    @SerialName("stock_quantity") val stockQuantity: Int = 0,
-    @SerialName("min_stock_quantity") val minStockQuantity: Int = 0,
-    @SerialName("default_cost") val defaultCost: String = "0.00",
-    @SerialName("default_cost_currency") val defaultCostCurrency: String = "USD",
-)
-
-@Serializable
-data class StockDeviceInfo(
-    val id: Int,
-    val imei1: String = "",
-    val imei2: String? = null,
-    @SerialName("serial_number") val serialNumber: String? = null,
-    val condition: String = "new",
-    val status: String = "in_stock",
-    @SerialName("unit_cost") val unitCost: String = "0.00",
-    @SerialName("cost_currency") val costCurrency: String = "USD",
-    val notes: String = "",
-)
-
-@Serializable
-data class ProductDetailsData(
-    val product: ProductDetailInfo,
-    val devices: List<StockDeviceInfo> = emptyList(),
-)
-
-@Serializable
-data class CategoryItem(
-    val id: Int,
-    val name: String = "",
-    val code: String? = null,
-    @SerialName("is_active") val isActive: Boolean = true,
-    @SerialName("product_count") val productCount: Int = 0,
-)
-
-@Serializable
-data class CategoryListData(
-    val categories: List<CategoryItem> = emptyList(),
 )
 
 @Serializable

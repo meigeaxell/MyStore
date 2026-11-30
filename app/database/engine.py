@@ -36,9 +36,15 @@ def _run_migrations() -> None:
     alembic_cfg.set_main_option("script_location", str(migrations_dir))
     alembic_cfg.set_main_option("sqlalchemy.url", DATABASE_URL)
 
-    existing_tables = set(inspect(engine).get_table_names())
+    insp = inspect(engine)
+    existing_tables = set(insp.get_table_names())
     if "alembic_version" not in existing_tables and "categories" in existing_tables:
-        command.stamp(alembic_cfg, "head")
+        prod_cols = {c["name"] for c in insp.get_columns("products")} if "products" in existing_tables else set()
+        if "is_service" in prod_cols and "search_synonyms" in existing_tables:
+            command.stamp(alembic_cfg, "head")
+        else:
+            command.stamp(alembic_cfg, "8c6c4778bb36")
+            command.upgrade(alembic_cfg, "head")
     else:
         command.upgrade(alembic_cfg, "head")
 

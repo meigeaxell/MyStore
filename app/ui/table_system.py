@@ -118,10 +118,16 @@ def export_table_to_csv(
     )
     if not file_path:
         return False
-    with open(file_path, "w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.writer(f, delimiter=";")
-        writer.writerow(headers)
-        writer.writerows(rows)
+    try:
+        with open(file_path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, delimiter=";")
+            writer.writerow(headers)
+            writer.writerows(rows)
+    except OSError as err:
+        from PySide6.QtWidgets import QMessageBox
+
+        QMessageBox.warning(parent or view, "Eksport ýalňyşlygy", f"CSV faýly ýatda saklap bolmady:\n{err}")
+        return False
     return True
 
 
@@ -235,7 +241,7 @@ class FullscreenTableDialog(QDialog):
         head.addWidget(csv_btn)
 
         close_btn = QPushButton("Ýap (Esc)")
-        close_btn.setObjectName("primary")
+        close_btn.setObjectName("primaryBtn")
         close_btn.setFixedHeight(36)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.accept)

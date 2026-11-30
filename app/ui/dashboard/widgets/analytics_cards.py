@@ -50,7 +50,7 @@ class AlertBanner(QFrame):
         row.setSpacing(10)
 
         icon_lbl = QLabel()
-        icon_lbl.setPixmap(make_icon("alert", theme.DANGER, 18).pixmap(18, 18))
+        icon_lbl.setPixmap(make_icon("warning", theme.DANGER, 18).pixmap(18, 18))
         row.addWidget(icon_lbl)
 
         self._msg_lbl = QLabel("")

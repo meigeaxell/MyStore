@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 from datetime import datetime
 from decimal import Decimal
 from html import escape
@@ -1208,31 +1207,12 @@ class ReportsPage(QWidget):
         return f"mobilestore_{slug}_{period_str}.{ext}"
 
     def _export_current_csv(self) -> None:
-        slug, title, table = self._current_report_meta()
-        default_name = self._default_export_filename(slug, "csv")
+        from app.ui.table_system import export_table_to_csv
 
-        file_path, _ = QFileDialog.getSaveFileName(
-            self,
-            f"«{title}» CSV eksporty",
-            str(Path.home() / default_name),
-            "CSV Files (*.csv)",
-        )
-        if not file_path:
-            return
-
-        try:
-            headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
-            with Path(file_path).open("w", encoding="utf-8-sig", newline="") as f:
-                writer = csv.writer(f)
-                writer.writerow(headers)
-                for r in range(table.rowCount()):
-                    writer.writerow([
-                        table.item(r, c).text() if table.item(r, c) else ""
-                        for c in range(table.columnCount())
-                    ])
-            show_toast(self, f"CSV hasabat ýatda saklandy: {file_path}", kind="success", duration_ms=4000)
-        except OSError as e:
-            QMessageBox.critical(self, "Eksport ýalňyşlygy", f"CSV ýatda saklap bolmady:\n{e}")
+        slug, _title, table = self._current_report_meta()
+        default_name = str(Path.home() / self._default_export_filename(slug, "csv"))
+        if export_table_to_csv(table, self, default_name=default_name):
+            show_toast(self, "CSV hasabat ýatda saklandy", kind="success", duration_ms=3000)
 
     def _export_current_pdf(self) -> None:
         slug, title, table = self._current_report_meta()
