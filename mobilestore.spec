@@ -36,7 +36,21 @@ a = Analysis(
     noarchive=False,
 )
 
+a_close = Analysis(
+    [str(project_root / "app" / "monthly_close.py")],
+    pathex=[str(project_root)],
+    binaries=[],
+    datas=[],
+    hiddenimports=a.hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["pytest", "ruff"],
+    noarchive=False,
+)
+
 pyz = PYZ(a.pure)
+pyz_close = PYZ(a_close.pure)
 
 icon_path = project_root / "resources" / "mobilestore.ico"
 
@@ -54,10 +68,27 @@ exe = EXE(
     icon=str(icon_path) if icon_path.exists() else None,
 )
 
+exe_close = EXE(
+    pyz_close,
+    a_close.scripts,
+    [],
+    exclude_binaries=True,
+    name="MobileStoreClose",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+    icon=str(icon_path) if icon_path.exists() else None,
+)
+
 coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
+    exe_close,
+    a_close.binaries,
+    a_close.datas,
     strip=False,
     upx=False,
     upx_exclude=[],

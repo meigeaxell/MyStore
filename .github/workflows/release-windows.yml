@@ -43,11 +43,14 @@ jobs:
         shell: pwsh
         run: pyinstaller --clean --noconfirm mobilestore.spec
 
-      - name: Bundle user guide into portable folder
+      - name: Bundle user guide and monthly close wrapper into portable folder
         shell: pwsh
         run: |
           if (Test-Path "USER_GUIDE_AND_OVERVIEW.txt") {
             Copy-Item "USER_GUIDE_AND_OVERVIEW.txt" -Destination "dist/MobileStore/"
+          }
+          if (Test-Path "monthly_close.bat") {
+            Copy-Item "monthly_close.bat" -Destination "dist/MobileStore/"
           }
 
       - name: Smoke test compiled MobileStore.exe on clean database
@@ -62,6 +65,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             $errLog = Join-Path $smokeDir "data\startup_error.log"
             if (Test-Path $errLog) { Get-Content $errLog }
+            exit $LASTEXITCODE
+          }
+          & ".\dist\MobileStore\MobileStoreClose.exe" --help
+          if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
           $dbFile = Join-Path $smokeDir "data\mobilestore.db"
