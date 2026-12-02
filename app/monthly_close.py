@@ -582,16 +582,16 @@ def build_monthly_html(report: dict) -> str:
             state = "Ýatyrylan" + ("" if r["closable"] else " / BERGI")
         sale_tr.append(
             f"<tr>"
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px;">{escape(r["receipt_number"])}</td>'
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px;">{escape(r["date"])}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; white-space:nowrap;">{escape(r["receipt_number"])}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; white-space:nowrap;">{escape(r["date"])}</td>'
             f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px;">{escape(r["customer"])}</td>'
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px;">{tag}</td>'
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px;">{escape(r["items"])}</td>'
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; text-align:right;">{_fmt(r["total"])} {r["currency"]}</td>'
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; text-align:right;">{_fmt(r["paid"])}</td>'
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; text-align:right;">{_fmt(r["debt"])}</td>'
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; text-align:right;">{_fmt(r["profit_tmt"])}</td>'
-            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px;">{state}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; white-space:nowrap;">{tag}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; width:28%;">{escape(r["items"])}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; text-align:right; white-space:nowrap;">{_fmt(r["total"])} {r["currency"]}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; text-align:right; white-space:nowrap;">{_fmt(r["paid"])}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; text-align:right; white-space:nowrap;">{_fmt(r["debt"])}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; text-align:right; white-space:nowrap;">{_fmt(r["profit_tmt"])}</td>'
+            f'<td style="border-bottom:1px solid #E2E8F0; padding:3px 5px; white-space:nowrap;">{state}</td>'
             f"</tr>"
         )
     sales_body = "".join(sale_tr) or '<tr><td colspan="10" style="padding:8px; color:#64748B;">Satyş ýok</td></tr>'
@@ -633,7 +633,7 @@ def build_monthly_html(report: dict) -> str:
     return f"""<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"></head>
-<body style="font-family: sans-serif; font-size: 8.5pt; color: #0F172A;">
+<body style="font-family: 'Segoe UI', 'Arial', 'Tahoma', 'DejaVu Sans', sans-serif; font-size: 8.5pt; color: #0F172A;">
   <h2 style="margin:0 0 2px 0; color:#0F172A;">MobileStore — Aýlyk hasabat ({escape(report['period_label'])})</h2>
   <p style="margin:0 0 12px 0; color:#64748B; font-size:8pt;">
     Taýýarlandy: {escape(report['generated_at'])} &nbsp;•&nbsp;
@@ -725,13 +725,33 @@ def build_monthly_html(report: dict) -> str:
 
 def render_monthly_pdf(report: dict, output_path: Path) -> Path:
     """Рендерит HTML-отчёт в PDF через PySide6 QPrinter без сторонних библиотек."""
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtGui import QPageLayout, QPageSize, QTextDocument
+    # На Linux используем offscreen (Fontconfig + FreeType работают штатно без X11/Wayland).
+    # На Windows offscreen нельзя форсировать: его QPA-бэкенд не грузит C:\Windows\Fonts и рисует квадраты вместо букв.
+    if sys.platform != "win32":
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    from PySide6.QtGui import QFont, QFontDatabase, QPageLayout, QPageSize, QTextDocument
     from PySide6.QtPrintSupport import QPrinter
     from PySide6.QtWidgets import QApplication
 
     _app = QApplication.instance() or QApplication([])
     output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Страховка на случай запуска под offscreen на Windows: подгружаем системные TTF вручную
+    chosen_family = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
+    if sys.platform == "win32":
+        fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        for pair in (("segoeui.ttf", "segoeuib.ttf"), ("arial.ttf", "arialbd.ttf"), ("tahoma.ttf", "tahomabd.ttf")):
+            reg_path = fonts_dir / pair[0]
+            if reg_path.exists():
+                fid = QFontDatabase.addApplicationFont(str(reg_path))
+                bold_path = fonts_dir / pair[1]
+                if bold_path.exists():
+                    QFontDatabase.addApplicationFont(str(bold_path))
+                fams = QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []
+                if fams:
+                    chosen_family = fams[0]
+                break
 
     printer = QPrinter(QPrinter.PrinterMode.HighResolution)
     printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
@@ -740,6 +760,7 @@ def render_monthly_pdf(report: dict, output_path: Path) -> Path:
     printer.setPageOrientation(QPageLayout.Orientation.Landscape)
 
     doc = QTextDocument()
+    doc.setDefaultFont(QFont(chosen_family, 8))
     doc.setHtml(build_monthly_html(report))
     doc.print_(printer)
 

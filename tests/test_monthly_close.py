@@ -221,8 +221,10 @@ def test_monthly_pdf_export_and_safe_purge_preserves_cash_debts_and_costs(close_
 
         pdf_file = tmp_path / "monthly_2026-11.pdf"
         mc.render_monthly_pdf(report, pdf_file)
-        assert pdf_file.exists() and pdf_file.stat().st_size > 1024
-        assert pdf_file.read_bytes().startswith(b"%PDF-")
+        pdf_bytes = pdf_file.read_bytes()
+        assert pdf_file.exists() and len(pdf_bytes) > 1024
+        assert pdf_bytes.startswith(b"%PDF-")
+        assert b"/FontFile2" in pdf_bytes
 
         # Имитируем товар без предзаписанного product_default_costs — purge должен заморозить его сам
         from sqlalchemy import delete as sa_delete
