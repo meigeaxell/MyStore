@@ -450,8 +450,8 @@ def search_products(
             score = max(10.0, 100.0 - rank_idx * 0.4) + stock_bonus
             hits.append(SearchHit(product=prod, category_name=cat_name, score=score, matched_by="fts"))
 
-    # Второй эшелон: digit-safe RapidFuzz, если точный/FTS поиск дал < 5 результатов
-    if enable_fuzzy and len(hits) < 5:
+    # Второй эшелон: digit-safe RapidFuzz только как фолбэк, когда FTS5 ничего не нашёл (опечатки)
+    if enable_fuzzy and not hits:
         active_groups = groups or layout_groups
         if active_groups:
             seen_ids = {h.product.id for h in hits}
