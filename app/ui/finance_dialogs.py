@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database.engine import SessionLocal
+from app.services.cash_service import _convert_currency
 from app.services.finance_service import FinanceService
 from app.services.settings_service import SettingsService
 from app.ui import theme
@@ -176,6 +177,7 @@ class CashAdjustmentDialog(QDialog):
         self.direction_combo = style_combo(QComboBox())
         self.direction_combo.addItem("Kassa girdeji (+)", "income")
         self.direction_combo.addItem("Kassadan çykdajy (−)", "expense")
+        self.direction_combo.addItem("Walýuta çalyşygy (USD ⇄ TMT)", "exchange")
 
         self.currency_combo = style_combo(QComboBox())
         self.currency_combo.addItems(["TMT", "USD"])
@@ -194,6 +196,21 @@ class CashAdjustmentDialog(QDialog):
         self.reason_input = QLineEdit()
         self.reason_input.setPlaceholderText("Düzedişiň hökmany sebäbini görkeziň...")
 
+        self.exchange_preview_label = QLabel("")
+        self.exchange_preview_label.setWordWrap(True)
+        self.exchange_preview_label.hide()
+
+        self._cash_balances: dict[str, Decimal] = {"USD": Decimal("0.00"), "TMT": Decimal("0.00")}
+        try:
+            with SessionLocal() as session:
+                bal = FinanceService.get_register_balances(session)
+                self._cash_balances = {
+                    "USD": Decimal(str(bal.get("usd_balance", "0.00"))),
+                    "TMT": Decimal(str(bal.get("tmt_balance", "0.00"))),
+                }
+        except SQLAlchemyError:
+            pass
+
         if reference_entry:
             rev_dir = "expense" if reference_entry.get("is_inflow") else "income"
             idx = self.direction_combo.findData(rev_dir)
@@ -206,25 +223,72 @@ class CashAdjustmentDialog(QDialog):
                 f"Amal #{reference_entry['id']} storno ({reference_entry['type_label']})"
             )
 
+        self.currency_row_label = QLabel("Walýuta *")
+        self.reason_row_label = QLabel("Sebäp *")
         form.addRow("Amal görnüşi *", self.direction_combo)
-        form.addRow("Walýuta *", self.currency_combo)
+        form.addRow(self.currency_row_label, self.currency_combo)
         form.addRow("Jemi *", self.amount_spin)
         form.addRow("Kurs (1 USD = X TMT) *", self.rate_spin)
-        form.addRow("Sebäp *", self.reason_input)
+        form.addRow(self.reason_row_label, self.reason_input)
         root.addLayout(form)
+        root.addWidget(self.exchange_preview_label)
 
         buttons = QHBoxLayout()
         buttons.addStretch()
         cancel_btn = make_button("Ýatyr")
         cancel_btn.clicked.connect(self.reject)
-        save_btn = make_button("Düzedişi geçir", "primary")
-        save_btn.clicked.connect(self._save)
+        self.save_btn = make_button("Düzedişi geçir", "primary")
+        self.save_btn.clicked.connect(self._save)
         buttons.addWidget(cancel_btn)
-        buttons.addWidget(save_btn)
+        buttons.addWidget(self.save_btn)
         root.addLayout(buttons)
 
-        configure_dialog_buttons(self, save_btn, cancel_btn)
+        self.direction_combo.currentIndexChanged.connect(self._update_mode_ui)
+        self.currency_combo.currentIndexChanged.connect(self._update_mode_ui)
+        self.amount_spin.valueChanged.connect(self._update_mode_ui)
+        self.rate_spin.valueChanged.connect(self._update_mode_ui)
+        self._update_mode_ui()
+
+        configure_dialog_buttons(self, self.save_btn, cancel_btn)
         self.amount_spin.setFocus()
+
+    def _update_mode_ui(self) -> None:
+        is_exchange = self.direction_combo.currentData() == "exchange"
+        self.currency_row_label.setText("Berilýän walýuta *" if is_exchange else "Walýuta *")
+        self.reason_row_label.setText("Bellik" if is_exchange else "Sebäp *")
+        self.reason_input.setPlaceholderText(
+            "Bellik (hökmany däl)..." if is_exchange else "Düzedişiň hökmany sebäbini görkeziň..."
+        )
+        self.save_btn.setText("Walýuta çalyş" if is_exchange else "Düzedişi geçir")
+        if not is_exchange:
+            self.exchange_preview_label.hide()
+            return
+
+        src = self.currency_combo.currentText()
+        dst = "TMT" if src == "USD" else "USD"
+        amt = Decimal(f"{self.amount_spin.value():.2f}")
+        rate = Decimal(f"{self.rate_spin.value():.4f}")
+        conv = _convert_currency(amt, src, dst, rate) if amt > 0 and rate > 0 else Decimal("0.00")
+        avail = self._cash_balances.get(src, Decimal("0.00"))
+        if amt > avail:
+            self.exchange_preview_label.setText(
+                f"Kassadan alynar: {money_str(amt)} {src} → Kassa geçer: {money_str(conv)} {dst}\n"
+                f"Duýduryş: {src} kassasynda ýetmeýär (elýeterli: {money_str(avail)} {src})"
+            )
+            self.exchange_preview_label.setStyleSheet(
+                f"color: {theme.DANGER}; font-size: 9pt; font-weight: 700; "
+                "background: #FEF2F2; border: 1px solid #FECACA; border-radius: 8px; padding: 8px 10px;"
+            )
+        else:
+            self.exchange_preview_label.setText(
+                f"Kassadan alynar: {money_str(amt)} {src} → Kassa geçer: {money_str(conv)} {dst}\n"
+                f"Kassa galyndysy: {money_str(avail)} {src}"
+            )
+            self.exchange_preview_label.setStyleSheet(
+                f"color: {theme.PROFIT_TEXT}; font-size: 9pt; font-weight: 700; "
+                "background: #ECFDF3; border: 1px solid #ABEFC6; border-radius: 8px; padding: 8px 10px;"
+            )
+        self.exchange_preview_label.show()
 
     def _save(self) -> None:
         direction = self.direction_combo.currentData()
@@ -234,8 +298,42 @@ class CashAdjustmentDialog(QDialog):
         reason = self.reason_input.text().strip()
 
         if amt <= 0:
-            QMessageBox.warning(self, "Ýalňyşlyk", "Düzediş mukdary noldan uly bolmaly.")
+            QMessageBox.warning(self, "Ýalňyşlyk", "Mukdar noldan uly bolmaly.")
             return
+
+        if direction == "exchange":
+            dst = "TMT" if cur == "USD" else "USD"
+            conv = _convert_currency(amt, cur, dst, rate)
+            confirm = QMessageBox.question(
+                self,
+                "Walýuta çalyşygyny tassyklamak",
+                f"{money_str(amt)} {cur} kassadan alnyp, {money_str(conv)} {dst} kassa geçirilermi?\n"
+                f"Kurs: 1 USD = {rate:.4f} TMT",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                with SessionLocal() as session:
+                    FinanceService.record_currency_exchange(
+                        session=session,
+                        from_currency=cur,
+                        amount=amt,
+                        exchange_rate=rate,
+                        reason=reason,
+                    )
+                    session.commit()
+                show_toast(
+                    self.parentWidget() or self,
+                    f"Walýuta çalyşygy geçirildi: {money_str(amt)} {cur} → {money_str(conv)} {dst}.",
+                    kind="success",
+                )
+                self.accept()
+            except (ValueError, TypeError, SQLAlchemyError) as e:
+                QMessageBox.warning(self, "Ýalňyşlyk", str(e))
+            return
+
         if not reason:
             QMessageBox.warning(self, "Ýalňyşlyk", "Düzedişiň sebäbini görkeziň.")
             return

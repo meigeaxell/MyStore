@@ -63,21 +63,10 @@ class ReportService:
     ) -> tuple[Decimal, datetime | None]:
         """Возвращает (долю признанной прибыли 0..1, дату признания прибыли).
 
-        Для обычных продаж: (1, sale.sale_date).
-        Для продаж Simurg: прибыль признаётся только после получения выплаты
-        от Simurg (пропорционально оплаченной доле), но записывается задним
-        числом на дату исходной продажи (sale.sale_date).
+        Прибыль от всех продаж (включая Simurg) признаётся сразу на дату продажи.
         """
-        if not bool(getattr(sale, "is_simurg", False)):
-            return Decimal(1), sale.sale_date
-
-        paid = SalesService.get_sale_paid_amount(session, sale)
-        total = _money(_decimal(sale.total_amount))
-        if paid <= Decimal("0.00") or total <= Decimal("0.00"):
-            return Decimal(0), None
-
-        ratio = min(Decimal(1), paid / total)
-        return ratio, sale.sale_date
+        _ = session
+        return Decimal(1), sale.sale_date
 
     @staticmethod
     def get_sales_report(
@@ -187,12 +176,6 @@ class ReportService:
                 active_count += 1
                 units_sold += sale_units
                 cust_debt = bal["customer_debt"] if bal else Decimal("0.00")
-                if bool(getattr(sale, "is_simurg", False)):
-                    paid_wo = bal["paid_with_write_off"] if bal else Decimal("0.00")
-                    prof_ratio = min(Decimal(1), paid_wo / total) if (paid_wo > 0 and total > 0) else Decimal(0)
-                else:
-                    prof_ratio = Decimal(1)
-                sale_profit = _money(sale_profit * prof_ratio)
                 summary[cur]["revenue"] = _money(summary[cur]["revenue"] + total)
                 summary[cur]["gross_profit"] = _money(summary[cur]["gross_profit"] + sale_profit)
                 summary[cur]["paid"] = _money(summary[cur]["paid"] + paid)

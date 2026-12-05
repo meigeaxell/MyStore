@@ -30,6 +30,8 @@ from app.models.purchase_item import PurchaseItem
 from app.models.purchase_payment import PurchasePayment
 from app.models.purchase_refund import PurchaseRefund
 from app.models.stock_item import StockItem
+from app.services.cash_service import _convert_currency
+from app.services.finance_service import FinanceService
 from app.services.purchase_service import (
     PERSONAL_SOURCE_LABEL,
     add_purchase_payment,
@@ -55,6 +57,60 @@ CENT = Decimal("0.01")
 
 def _q2(val: Decimal) -> Decimal:
     return val.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def resolve_cross_currency_payment(
+    parent: QWidget | None,
+    currency: str,
+    amount: Decimal,
+    rate: Decimal,
+    balances: dict[str, Decimal] | None = None,
+) -> tuple[str, Decimal] | None:
+    """Проверяет остаток в кассе; при нехватке предлагает оплату другой валютой (USD ⇄ TMT) с предупреждением."""
+    src = (currency or "USD").strip().upper()
+    amt = _q2(Decimal(str(amount)))
+    if amt <= 0:
+        return src, amt
+
+    if balances is None:
+        with SessionLocal() as session:
+            raw = FinanceService.get_register_balances(session)
+        balances = {
+            "USD": _q2(Decimal(str(raw.get("usd_balance", "0.00")))),
+            "TMT": _q2(Decimal(str(raw.get("tmt_balance", "0.00")))),
+        }
+
+    avail = _q2(balances.get(src, Decimal("0.00")))
+    if amt <= avail:
+        return src, amt
+
+    alt = "TMT" if src == "USD" else "USD"
+    alt_amt = _q2(_convert_currency(amt, src, alt, rate))
+    alt_avail = _q2(balances.get(alt, Decimal("0.00")))
+
+    if alt_amt > 0 and alt_avail >= alt_amt:
+        choice = QMessageBox.warning(
+            parent,
+            f"{src} kassasynda pul ýetmeýär",
+            f"{src} kassasynda pul ýeterlik däl "
+            f"(gerek: {money_str(amt)} {src}, elýeterli: {money_str(avail)} {src}).\n\n"
+            f"Onuň ýerine {alt} kassasyndan tölemelimi?\n"
+            f"Bahasy ({alt}): {money_str(alt_amt)} {alt}\n"
+            f"Kurs: 1 USD = {rate:.4f} TMT  •  {alt} kassasynda: {money_str(alt_avail)} {alt}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if choice == QMessageBox.StandardButton.Yes:
+            return alt, alt_amt
+        return None
+
+    QMessageBox.warning(
+        parent,
+        "Kassada pul ýetmeýär",
+        f"{src} kassasynda pul ýeterlik däl (gerek: {money_str(amt)} {src}, elýeterli: {money_str(avail)} {src}).\n"
+        f"{alt} kassasynda hem ýeterlik däl (gerek: {money_str(alt_amt)} {alt}, elýeterli: {money_str(alt_avail)} {alt}).",
+    )
+    return None
 
 
 def _luhn_valid(digits: str) -> bool:
@@ -730,16 +786,23 @@ class PurchaseDetailsDialog(QDialog):
                 self.payment_rate.setValue(float(self.document_rate))
 
     def _add_payment(self) -> None:
-        amount = Decimal(str(self.payment_amount.value()))
+        amount = _q2(Decimal(str(self.payment_amount.value())))
         if amount <= 0:
             QMessageBox.warning(self, "Nädogry mukdar", "Töleg mukdary noldan uly bolmaly.")
             return
+        rate = Decimal(f"{self.payment_rate.value():.4f}")
+        resolved = resolve_cross_currency_payment(
+            self, self.payment_currency.currentText(), amount, rate
+        )
+        if resolved is None:
+            return
+        pay_curr, pay_amt = resolved
         try:
             add_purchase_payment(
                 purchase_id=self.purchase_id,
-                currency=self.payment_currency.currentText(),
-                amount=amount,
-                exchange_rate=self.payment_rate.value(),
+                currency=pay_curr,
+                amount=pay_amt,
+                exchange_rate=rate,
             )
             self.payment_amount.setValue(0)
             self._load_data()

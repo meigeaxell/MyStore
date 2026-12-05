@@ -247,6 +247,8 @@ class FinancePage(QWidget):
         self.journal_type_combo.addItem("Operasion çykdajy", "expense")
         self.journal_type_combo.addItem("Düzediş (girdeji)", "correction_income")
         self.journal_type_combo.addItem("Düzediş (çykdajy)", "correction_expense")
+        self.journal_type_combo.addItem("Walýuta çalyşygy (girdeji)", "currency_exchange_in")
+        self.journal_type_combo.addItem("Walýuta çalyşygy (çykdajy)", "currency_exchange_out")
         self.journal_type_combo.setMinimumWidth(130)
         self.journal_type_combo.currentIndexChanged.connect(self._load_journal)
         filters.addWidget(self.journal_type_combo)

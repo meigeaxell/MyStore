@@ -427,3 +427,134 @@ def test_phone_fields_form_and_split_dialogs_smoke(isolated_db):
         CashAdjustmentDialog(),
     ):
         dlg.close()
+
+
+def test_currency_exchange_in_cash_storno_and_dialog(isolated_db):
+    from PySide6.QtWidgets import QApplication
+
+    from app.services.finance_service import FinanceService
+    from app.services.sales_service import SalesService
+    from app.ui.finance_dialogs import CashAdjustmentDialog
+
+    sf, _, _ = isolated_db
+    with sf() as session:
+        regs = SalesService.ensure_default_registers(session)
+        regs["USD"].balance = Decimal("500.00")
+        regs["TMT"].balance = Decimal("1000.00")
+        session.commit()
+
+        # USD -> TMT по курсу 20.0000
+        out_m, in_m = FinanceService.record_currency_exchange(
+            session=session,
+            from_currency="USD",
+            amount=Decimal("100.00"),
+            exchange_rate=Decimal("20.0000"),
+            reason="Bank",
+        )
+        session.commit()
+        assert out_m.movement_type == "currency_exchange_out"
+        assert in_m.movement_type == "currency_exchange_in"
+        bals = FinanceService.get_register_balances(session)
+        assert bals["usd_balance"] == Decimal("400.00")
+        assert bals["tmt_balance"] == Decimal("3000.00")
+
+        # TMT -> USD по курсу 20.0000
+        FinanceService.record_currency_exchange(
+            session=session,
+            from_currency="TMT",
+            amount=Decimal("2000.00"),
+            exchange_rate=Decimal("20.0000"),
+        )
+        session.commit()
+        bals2 = FinanceService.get_register_balances(session)
+        assert bals2["usd_balance"] == Decimal("500.00")
+        assert bals2["tmt_balance"] == Decimal("1000.00")
+
+        # Недостаточно средств -> ValueError
+        with pytest.raises(ValueError):
+            FinanceService.record_currency_exchange(
+                session=session,
+                from_currency="USD",
+                amount=Decimal("999.00"),
+                exchange_rate=Decimal("20.0000"),
+            )
+
+        # Журнал корректно отображает оба типа
+        journal = FinanceService.get_financial_journal(session)
+        types = {j["movement_type"] for j in journal}
+        assert {"currency_exchange_out", "currency_exchange_in"}.issubset(types)
+
+    _app = QApplication.instance() or QApplication([])
+    dlg = CashAdjustmentDialog()
+    ex_idx = dlg.direction_combo.findData("exchange")
+    assert ex_idx >= 0
+    dlg.direction_combo.setCurrentIndex(ex_idx)
+    dlg.currency_combo.setCurrentText("USD")
+    dlg.amount_spin.setValue(50.0)
+    dlg.rate_spin.setValue(20.0)
+    assert "1,000.00 TMT" in dlg.exchange_preview_label.text()
+    dlg.close()
+
+
+def test_purchase_cross_currency_payment_fallback(isolated_db, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from app.models.category import Category
+    from app.models.product import Product
+    from app.services.finance_service import FinanceService
+    from app.services.purchase_service import create_purchase, get_purchase_balance
+    from app.services.sales_service import SalesService
+    from app.ui.purchase_dialogs import resolve_cross_currency_payment
+
+    sf, _, _ = isolated_db
+    _app = QApplication.instance() or QApplication([])
+
+    balances = {"USD": Decimal("20.00"), "TMT": Decimal("5000.00")}
+    warnings_seen: list[str] = []
+
+    def _fake_warning(_parent, _title, text, *_args, **_kwargs):
+        warnings_seen.append(text)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "warning", _fake_warning)
+
+    # Не хватает USD (нужно 100, есть 20), но хватает TMT (2000 из 5000) -> переключает на TMT
+    res = resolve_cross_currency_payment(None, "USD", Decimal("100.00"), Decimal("20.0000"), balances)
+    assert res == ("TMT", Decimal("2000.00"))
+    assert warnings_seen and "2,000.00 TMT" in warnings_seen[-1]
+
+    # Обратно: не хватает TMT, но хватает USD -> переключает на USD
+    balances_rev = {"USD": Decimal("500.00"), "TMT": Decimal("100.00")}
+    res2 = resolve_cross_currency_payment(None, "TMT", Decimal("2000.00"), Decimal("20.0000"), balances_rev)
+    assert res2 == ("USD", Decimal("100.00"))
+    assert "100.00 USD" in warnings_seen[-1]
+
+    # Отказ пользователя -> None
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_a, **_kw: QMessageBox.StandardButton.No)
+    assert resolve_cross_currency_payment(None, "USD", Decimal("100.00"), Decimal("20.0000"), balances) is None
+
+    # Реальная закупка в USD с оплатой из TMT-кассы (0 долга)
+    with sf() as session:
+        cat = Category(name="Aksessuar", code="ACC_XC", is_active=True)
+        session.add(cat)
+        session.flush()
+        prod = Product(name="Cable", sku="CBL-XC", category_id=cat.id, stock_quantity=0, is_active=True)
+        session.add(prod)
+        regs = SalesService.ensure_default_registers(session)
+        regs["USD"].balance = Decimal("0.00")
+        regs["TMT"].balance = Decimal("5000.00")
+        session.commit()
+        prod_id = prod.id
+
+    pid = create_purchase(
+        items=[{"product_id": prod_id, "quantity": 5, "unit_cost": Decimal("20.00")}],
+        currency="USD",
+        exchange_rate=Decimal("20.0000"),
+        payments=[{"currency": "TMT", "amount": Decimal("2000.00"), "exchange_rate": Decimal("20.0000")}],
+        supplier_name="Supplier XC",
+    )
+    assert get_purchase_balance(pid) == Decimal("0.00")
+    with sf() as session:
+        b = FinanceService.get_register_balances(session)
+        assert b["usd_balance"] == Decimal("0.00")
+        assert b["tmt_balance"] == Decimal("3000.00")

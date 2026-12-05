@@ -492,10 +492,8 @@ class DashboardService:
                 continue
 
             is_sim = bool(getattr(sale, "is_simurg", False))
-            if is_sim:
-                prof_ratio, recog_dt = simurg_recog.get(sale.id, (Decimal(0), None))
-            else:
-                prof_ratio, recog_dt = Decimal(1), sale.sale_date
+            # Прибыль от всех продаж (включая Simurg) признаётся сразу в момент продажи
+            prof_ratio, recog_dt = Decimal(1), sale.sale_date
 
             imei_flag = is_imei_sale_item(si.imei, si.stock_item_id, si.product_id, phone_unit_ids)
             line = compute_sale_line(

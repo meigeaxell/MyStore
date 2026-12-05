@@ -73,7 +73,7 @@ def test_simurg_profit_deferred_until_payout(isolated_db):
         session.commit()
         sale_id = sale.id
 
-    # До выплаты Simurg прибыль = 0.00, долг Simurg = 2200.00, обычные долги клиентов = 0.00
+    # Прибыль Simurg признаётся сразу (380.00 TMT), а долг Simurg остаётся 2200.00 до выплаты
     with isolated_db() as session:
         pr_before = ReportService.get_profit_report(
             session, sale_dt - timedelta(days=1), sale_dt + timedelta(days=1)
@@ -83,8 +83,8 @@ def test_simurg_profit_deferred_until_payout(isolated_db):
         )
         debts_before = FinanceService.get_all_outstanding_balances(session)
 
-        assert pr_before["by_currency"]["TMT"]["gross_profit"] == Decimal("0.00")
-        assert sr_before["by_currency"]["TMT"]["gross_profit"] == Decimal("0.00")
+        assert pr_before["by_currency"]["TMT"]["gross_profit"] == Decimal("380.00")
+        assert sr_before["by_currency"]["TMT"]["gross_profit"] == Decimal("380.00")
         assert sr_before["by_currency"]["TMT"]["revenue"] == Decimal("2200.00")
         assert debts_before["simurg_debts"]["TMT"] == Decimal("2200.00")
         assert debts_before["customer_debts"]["TMT"] == Decimal("0.00")

@@ -11,7 +11,13 @@ from app.models.purchase import Purchase
 from app.models.purchase_payment import PurchasePayment
 from app.models.purchase_refund import PurchaseRefund
 from app.models.sale import Sale
-from app.services.cash_service import CashService, _decimal, _money, _validate_rate
+from app.services.cash_service import (
+    CashService,
+    _convert_currency,
+    _decimal,
+    _money,
+    _validate_rate,
+)
 from app.services.purchase_service import (
     PERSONAL_SOURCE_LABEL,
     is_personal_source_purchase,
@@ -79,6 +85,7 @@ class FinanceService:
             "exchange_payment",
             "manual_income",
             "correction_income",
+            "currency_exchange_in",
         }
         outflow_types = {
             "purchase_payment",
@@ -87,6 +94,7 @@ class FinanceService:
             "expense",
             "manual_expense",
             "correction_expense",
+            "currency_exchange_out",
         }
 
         summary = {
@@ -332,6 +340,7 @@ class FinanceService:
             "exchange_payment": ("Çalyşyk goşmaça tölegi (Trade-in)", "Girdeji (+)", "Enjam çalyşygy"),
             "manual_income": ("Kassa girizmek", "Girdeji (+)", "Kassa"),
             "correction_income": ("Düzediş (girdeji)", "Girdeji (+)", "Düzediş"),
+            "currency_exchange_in": ("Walýuta çalyşygy (girdeji)", "Girdeji (+)", "Walýuta çalyşygy"),
         }
         outflow_types = {
             "purchase_payment": ("Üpjün edijä töleg", "Çykdajy (−)", "Alyşlar"),
@@ -340,6 +349,7 @@ class FinanceService:
             "expense": ("Operasion çykdajy", "Çykdajy (−)", "Çykdajylar"),
             "manual_expense": ("Kassadan çykarmak", "Çykdajy (−)", "Kassa"),
             "correction_expense": ("Düzediş (çykdajy)", "Çykdajy (−)", "Düzediş"),
+            "currency_exchange_out": ("Walýuta çalyşygy (çykdajy)", "Çykdajy (−)", "Walýuta çalyşygy"),
         }
 
         journal = []
@@ -547,6 +557,84 @@ class FinanceService:
         session.add(movement)
         session.flush()
         return movement
+
+    @staticmethod
+    def record_currency_exchange(
+        session: Session,
+        from_currency: str,
+        amount: Decimal | float | str,
+        exchange_rate: Decimal | float | str,
+        reason: str = "",
+    ) -> tuple[CashMovement, CashMovement]:
+        """Выполняет обмен валюты между кассами USD и TMT по указанному курсу."""
+        src = (from_currency or "").strip().upper()
+        if src not in ("USD", "TMT"):
+            raise ValueError("Rugsat berlen walýutalar: USD, TMT.")
+        dst = "TMT" if src == "USD" else "USD"
+
+        amt = _money(_decimal(amount))
+        if amt <= 0:
+            raise ValueError("Çalyşyk mukdary noldan uly bolmaly.")
+
+        rate = _validate_rate(exchange_rate)
+        converted = _money(_convert_currency(amt, src, dst, rate))
+        if converted <= 0:
+            raise ValueError("Konwertasiýa netijesi noldan uly bolmaly.")
+
+        regs = SalesService.ensure_default_registers(session)
+        src_reg = regs[src]
+        dst_reg = regs[dst]
+        src_bal = _money(_decimal(src_reg.balance))
+        if src_bal < amt:
+            raise ValueError(
+                f"{src} kassasynda pul ýeterlik däl (elýeterli: {src_bal} {src}, gerek: {amt} {src})."
+            )
+
+        note = (reason or "").strip()
+        suffix = f" ({note})" if note else ""
+        desc = f"Walýuta çalyşygy: {amt:.2f} {src} → {converted:.2f} {dst} (kurs {rate:.4f}){suffix}"[:255]
+        now = datetime.now()
+
+        CashService.adjust_register_balance(
+            session=session,
+            cash_register_id=src_reg.id,
+            amount=amt,
+            transaction_type="expense",
+            currency=src,
+            exchange_rate=rate,
+            description=desc,
+        )
+        CashService.adjust_register_balance(
+            session=session,
+            cash_register_id=dst_reg.id,
+            amount=converted,
+            transaction_type="income",
+            currency=dst,
+            exchange_rate=rate,
+            description=desc,
+        )
+
+        out_mov = CashMovement(
+            movement_date=now,
+            movement_type="currency_exchange_out",
+            currency=src,
+            amount=amt,
+            exchange_rate=rate,
+            cash_register_id=src_reg.id,
+            description=desc,
+        )
+        in_mov = CashMovement(
+            movement_date=now,
+            movement_type="currency_exchange_in",
+            currency=dst,
+            amount=converted,
+            exchange_rate=rate,
+            cash_register_id=dst_reg.id,
+            description=desc,
+        )
+        session.add_all([out_mov, in_mov])
+        session.flush()
+        return out_mov, in_mov
 
     @staticmethod
     def get_combined_cash_totals(

@@ -78,6 +78,7 @@ from app.ui.purchase_dialogs import (
     _translate_ru_to_en,
     money_input,
     rate_input,
+    resolve_cross_currency_payment,
 )
 
 
@@ -1547,13 +1548,25 @@ class PurchasePage(QWidget):
                 pay_amt = _convert_currency(total, doc_curr, src, rate)
                 avail = self._cash_balances.get(src, Decimal("0.00"))
                 if pay_amt > avail:
-                    self.cash_deduct_label.setText(
-                        f"Kassadan alynjak: {money_str(pay_amt)} {src}  "
-                        f"(ýetmeýär: elýeterli {money_str(avail)} {src})"
-                    )
-                    self.cash_deduct_label.setStyleSheet(
-                        f"color: {theme.DANGER}; font-size: 8.8pt; font-weight: 700; background: transparent;"
-                    )
+                    alt = "TMT" if src == "USD" else "USD"
+                    alt_amt = _convert_currency(total, doc_curr, alt, rate)
+                    alt_avail = self._cash_balances.get(alt, Decimal("0.00"))
+                    if alt_amt > 0 and alt_avail >= alt_amt:
+                        self.cash_deduct_label.setText(
+                            f"Duýduryş: {src} kassasynda ýetmeýär ({money_str(avail)} {src}). "
+                            f"{alt} bilen töläp bolýar: {money_str(alt_amt)} {alt}"
+                        )
+                        self.cash_deduct_label.setStyleSheet(
+                            f"color: {theme.WARN_TEXT}; font-size: 8.8pt; font-weight: 700; background: transparent;"
+                        )
+                    else:
+                        self.cash_deduct_label.setText(
+                            f"Kassadan alynjak: {money_str(pay_amt)} {src}  "
+                            f"(ýetmeýär: elýeterli {money_str(avail)} {src})"
+                        )
+                        self.cash_deduct_label.setStyleSheet(
+                            f"color: {theme.DANGER}; font-size: 8.8pt; font-weight: 700; background: transparent;"
+                        )
                 else:
                     self.cash_deduct_label.setText(
                         f"Kassadan doly tölenjek: {money_str(pay_amt)} {src}"
@@ -1644,9 +1657,13 @@ class PurchasePage(QWidget):
                     if src in ("USD", "TMT"):
                         pay_amt = _convert_currency(total, doc_curr, src, rate)
                         if pay_amt > 0:
+                            resolved = resolve_cross_currency_payment(self, src, pay_amt, rate)
+                            if resolved is None:
+                                return
+                            pay_curr, final_amt = resolved
                             payments.append({
-                                "currency": src,
-                                "amount": pay_amt,
+                                "currency": pay_curr,
+                                "amount": final_amt,
                                 "exchange_rate": rate,
                             })
                     else:
@@ -1674,9 +1691,14 @@ class PurchasePage(QWidget):
             elif self._payment_mode == "credit":
                 adv_amt = _q2(Decimal(str(self.advance_amount_spin.value())))
                 if adv_amt > 0:
+                    adv_curr = self.advance_currency_combo.currentText()
+                    resolved = resolve_cross_currency_payment(self, adv_curr, adv_amt, rate)
+                    if resolved is None:
+                        return
+                    pay_curr, final_amt = resolved
                     payments.append({
-                        "currency": self.advance_currency_combo.currentText(),
-                        "amount": adv_amt,
+                        "currency": pay_curr,
+                        "amount": final_amt,
                         "exchange_rate": rate,
                     })
 

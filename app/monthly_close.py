@@ -245,15 +245,7 @@ def collect_monthly_report(session: Session, year: int, month: int) -> dict:
             line_rev_tmt = _m(_convert_currency(line_rev_s, s_cur, "TMT", s_rate))
             line_cost_tmt = _m(_convert_currency(line_cost_s, s_cur, "TMT", s_rate))
 
-            # Simurg признаёт прибыль пропорционально оплате
-            ratio = Decimal(1)
-            if bool(getattr(s, "is_simurg", False)):
-                bal = sale_bals.get(s.id)
-                total_s = _m(s.total_amount)
-                paid_s = bal["paid"] if bal else ZERO
-                ratio = min(Decimal(1), paid_s / total_s) if total_s > ZERO else ZERO
-
-            line_profit_tmt = _m((line_rev_tmt - line_cost_tmt) * ratio)
+            line_profit_tmt = _m(line_rev_tmt - line_cost_tmt)
             sale_cost_tmt[s.id] = _m(sale_cost_tmt.get(s.id, ZERO) + line_cost_tmt)
             sale_profit_tmt[s.id] = _m(sale_profit_tmt.get(s.id, ZERO) + line_profit_tmt)
 

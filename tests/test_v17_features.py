@@ -104,9 +104,11 @@ def test_simurg_profit_backdated_to_sale_date(isolated_db):
         )
         sale.sale_date = sale_dt
         session.flush()
-        # До выплаты прибыль не признана
+        # Прибыль Simurg признаётся сразу (100% в дату продажи) ещё до получения выплаты
         r0, dt0 = ReportService._simurg_profit_recognition(session, sale)
-        assert r0 == Decimal(0) and dt0 is None
+        assert r0 == Decimal(1) and dt0 == sale_dt
+        oct_before = DashboardService.load(session, build_timescale("day", date(2026, 10, 20)), today=date(2026, 10, 20))
+        assert oct_before.kpi["profit"].current.eq_tmt == Decimal("1800.00")
 
         # Выплата приходит в следующем месяце (ноябрь)
         SalesService.add_sale_payment(

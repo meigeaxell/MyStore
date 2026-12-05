@@ -245,13 +245,14 @@ def test_dashboard_service_consistency_and_sql_budget(isolated_dash_db):
     sum_pur = sum((b.slice("all").purchases.eq_tmt for b in data.buckets), Decimal("0.00"))
 
     assert sum_sales == data.kpi["sales"].current.eq_tmt == Decimal("800.00")
-    # Прибыль только от наличного чека: 500 - 5*(2*18.2) = 500 - 182 = 318.00 (Simurg = 0)
-    assert sum_profit == data.kpi["profit"].current.eq_tmt == Decimal("318.00")
+    # Прибыль признаётся сразу для всех продаж (включая Simurg):
+    # наличный чек: 500 - 5*(2*18.2) = 318.00; Simurg: 300 - 2*(2*18.2) = 227.20 -> итого 545.20
+    assert sum_profit == data.kpi["profit"].current.eq_tmt == Decimal("545.20")
     assert sum_pur == data.kpi["purchases"].current.eq_tmt == Decimal("728.00")
 
     # Топ-5 <= общей прибыли периода
     top_sum = sum((r.profit_eq_tmt for r in data.top_products_by_filter["all"]), Decimal("0.00"))
-    assert top_sum == Decimal("318.00")
+    assert top_sum == Decimal("545.20")
     assert data.plan is not None and data.plan.fact_tmt == Decimal("800.00")
 
 
