@@ -242,7 +242,7 @@ class ReportsPage(QWidget):
         pdf_btn.clicked.connect(self._export_current_pdf)
         header.addWidget(pdf_btn)
 
-        refresh_btn = make_icon_button("Täzele", "refresh", "primary")
+        refresh_btn = make_icon_button("Täzele", "refresh", "secondary")
         refresh_btn.setFixedHeight(34)
         refresh_btn.clicked.connect(self.refresh_data)
         header.addWidget(refresh_btn)

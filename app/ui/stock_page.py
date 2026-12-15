@@ -294,7 +294,7 @@ class StockPage(QWidget):
 
         actions_bar.addStretch()
         hint = QLabel(
-            "Iki gezek / Enter: telefon (IMEI) — enjamy üýtgetmek, sanly haryt — harydy üýtgetmek."
+            "Iki gezek / Enter: üýtgetmek"
         )
         hint.setObjectName("mutedText")
         actions_bar.addWidget(hint)
@@ -465,7 +465,7 @@ class StockPage(QWidget):
             if p["total_devices"] > 0:
                 imei_summary = f"Täze: {p['new_devices']} • B/U: {p['used_devices']}"
             else:
-                imei_summary = "San boýunça hasap"
+                imei_summary = "—"
 
             if not p.get("is_active", True):
                 status = "Arhiw"
@@ -711,11 +711,11 @@ class StockPage(QWidget):
                 g_used = sum(int(x.get("used_devices", 0)) for x in items)
 
                 if quant_qty > 0 and phone_cnt > 0:
-                    qty_col = f"{quant_qty} sany / {phone_cnt} enjam"
+                    qty_col = f"{quant_qty:,} / {phone_cnt} enj.".replace(",", " ")
                 elif phone_cnt > 0:
-                    qty_col = f"{phone_cnt} enjam"
+                    qty_col = f"{phone_cnt} enj."
                 else:
-                    qty_col = f"{quant_qty} sany"
+                    qty_col = f"{quant_qty:,}".replace(",", " ")
 
                 if group_mode == "name":
                     cats = list(dict.fromkeys(x["category"] for x in items if x.get("category")))

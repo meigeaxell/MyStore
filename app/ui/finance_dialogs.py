@@ -148,9 +148,10 @@ class ExpenseDialog(QDialog):
 class CashAdjustmentDialog(QDialog):
     """Окно создания корректирующей / сторнирующей кассовой записи."""
 
-    def __init__(self, reference_entry: dict | None = None, parent=None) -> None:
+    def __init__(self, reference_entry: dict | None = None, parent=None, on_zero_cash=None) -> None:
         super().__init__(parent)
         self.reference_entry = reference_entry
+        self._on_zero_cash = on_zero_cash
         self.setWindowTitle("Maliýe düzediş / Storno")
         self.setMinimumWidth(460)
         self.setStyleSheet(theme.STYLE)
@@ -234,6 +235,11 @@ class CashAdjustmentDialog(QDialog):
         root.addWidget(self.exchange_preview_label)
 
         buttons = QHBoxLayout()
+        if self._on_zero_cash is not None and reference_entry is None:
+            zero_btn = make_button("Kassany nolla", "danger")
+            zero_btn.setToolTip("Kassadaky ähli puly nollamak / almak")
+            zero_btn.clicked.connect(self._trigger_zero_cash)
+            buttons.addWidget(zero_btn)
         buttons.addStretch()
         cancel_btn = make_button("Ýatyr")
         cancel_btn.clicked.connect(self.reject)
@@ -251,6 +257,11 @@ class CashAdjustmentDialog(QDialog):
 
         configure_dialog_buttons(self, self.save_btn, cancel_btn)
         self.amount_spin.setFocus()
+
+    def _trigger_zero_cash(self) -> None:
+        self.reject()
+        if callable(self._on_zero_cash):
+            self._on_zero_cash()
 
     def _update_mode_ui(self) -> None:
         is_exchange = self.direction_combo.currentData() == "exchange"

@@ -227,7 +227,7 @@ class SalesPage(QWidget):
         )
         self.service_pick_btn.clicked.connect(self._show_services_menu)
 
-        search_btn = make_button("Skladdan tap / Saýla (F2)…", "primary")
+        search_btn = make_button("Skladdan tap / Saýla (F2)…", "secondary")
         search_btn.setMinimumHeight(40)
         search_btn.clicked.connect(self._add_product_by_search)
 
@@ -265,7 +265,7 @@ class SalesPage(QWidget):
         cart_actions = QHBoxLayout()
         cart_actions.setSpacing(8)
 
-        price_btn = make_icon_button("Satyş bahasyny giriz (F4)", "edit", "primary")
+        price_btn = make_icon_button("Satyş bahasyny giriz (F4)", "edit", "secondary")
         price_btn.clicked.connect(self._edit_selected_price)
         cart_actions.addWidget(price_btn)
 
@@ -308,10 +308,10 @@ class SalesPage(QWidget):
         self.rate_spin.valueChanged.connect(self._on_rate_changed)
         grid.addWidget(self.rate_spin, 1, 1)
 
-        grid.addWidget(QLabel("JEMI (SATYŞ BAHASY):"), 2, 0)
+        grid.addWidget(QLabel("Jemi (satyş bahasy):"), 2, 0)
         self.total_label = QLabel("0.00")
         self.total_label.setStyleSheet(
-            f"font-size: 16.5pt; font-weight: 800; color: {theme.ACCENT};"
+            f"font-size: 16.5pt; font-weight: 800; color: {theme.NAVY};"
         )
         grid.addWidget(self.total_label, 2, 1)
 
@@ -407,7 +407,7 @@ class SalesPage(QWidget):
 
         rl.addStretch()
 
-        self.checkout_btn = make_button("SATYŞY GEÇIR (F9)", "primary")
+        self.checkout_btn = make_button("Satyşy geçir (F9)", "primary")
         self.checkout_btn.setMinimumHeight(48)
         self.checkout_btn.clicked.connect(self._process_checkout)
         rl.addWidget(self.checkout_btn)
@@ -479,9 +479,9 @@ class SalesPage(QWidget):
         self.simurg_box.setVisible(not auto_full)
         if not auto_full:
             self.simurg_payout_date.setDate(QDate.currentDate().addDays(5))
-            self.checkout_btn.setText("SIMURG SATYŞY GEÇIR (F9)")
+            self.checkout_btn.setText("Simurg satyşy geçir (F9)")
         else:
-            self.checkout_btn.setText("SATYŞY GEÇIR (F9)")
+            self.checkout_btn.setText("Satyşy geçir (F9)")
         self._recalculate_totals()
 
     def _update_held_button_count(self) -> None:
@@ -610,7 +610,7 @@ class SalesPage(QWidget):
             self.register_map = {cur: reg.id for cur, reg in registers_by_curr.items()}
             usd = registers_by_curr["USD"].balance if "USD" in registers_by_curr else Decimal("0.00")
             tmt = registers_by_curr["TMT"].balance if "TMT" in registers_by_curr else Decimal("0.00")
-            self.balances_label.setText(f"Kassalar: USD ${usd:,.2f}  |  TMT {tmt:,.2f} m.")
+            self.balances_label.setText(f"Kassa: ${usd:,.2f} USD  |  {tmt:,.2f} TMT")
 
             sales = session.scalars(select(Sale).order_by(Sale.sale_date.desc()).limit(200)).all()
             sale_ids = [s.id for s in sales]

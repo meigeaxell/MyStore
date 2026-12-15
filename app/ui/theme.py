@@ -723,8 +723,13 @@ QPushButton#chip {{
     color: {MUTED};
 }}
 
+QPushButton#chip:hover {{
+    background: {TAB_BG};
+    color: {TEXT};
+}}
+
 QPushButton#chip:checked {{
-    background: {ACCENT};
+    background: {NAVY};
     color: white;
     font-weight: 600;
 }}

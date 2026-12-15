@@ -91,7 +91,7 @@ class FinancePage(QWidget):
         title_col.addWidget(subtitle)
         header.addLayout(title_col, 1)
 
-        add_exp_btn = make_icon_button("Çykdajy ýaz", "plus", "secondary")
+        add_exp_btn = make_icon_button("Çykdajy ýaz", "plus", "primary")
         add_exp_btn.clicked.connect(lambda: self._open_expense_dialog())
         header.addWidget(add_exp_btn)
 
@@ -99,11 +99,7 @@ class FinancePage(QWidget):
         adjust_btn.clicked.connect(self._open_adjustment_dialog)
         header.addWidget(adjust_btn)
 
-        zero_cash_btn = make_icon_button("Kassany nolla", "trash", "danger")
-        zero_cash_btn.clicked.connect(self._zero_cash_dialog)
-        header.addWidget(zero_cash_btn)
-
-        refresh_btn = make_icon_button("Täzele", "refresh", "primary")
+        refresh_btn = make_icon_button("Täzele", "refresh", "secondary")
         refresh_btn.clicked.connect(self.refresh_data)
         header.addWidget(refresh_btn)
 
@@ -128,7 +124,7 @@ class FinancePage(QWidget):
         self.simurg_main_label = QLabel("$0.00 USD  |  0.00 TMT")
         self.simurg_sub_label = QLabel("Taýýar: 0.00 TMT • 0 enjam")
         self.simurg_card = self._build_clean_card(
-            "Simurg bergisi →",
+            "Simurg bergisi",
             self.simurg_main_label,
             self.simurg_sub_label,
             theme.ACCENT,
@@ -151,9 +147,9 @@ class FinancePage(QWidget):
 
         # 4. Üpjün edijilere bergi (кликабельная -> вкладка поставщиков)
         self.sup_payable_main = QLabel("$0.00 USD  |  0.00 TMT")
-        self.sup_payable_sub = QLabel("Hasaplaşyk üçin basyň →")
+        self.sup_payable_sub = QLabel("Hasaplaşyk üçin basyň")
         self.sup_card = self._build_clean_card(
-            "Üpjün edijilere bergi →",
+            "Üpjün edijilere bergi",
             self.sup_payable_main,
             self.sup_payable_sub,
             theme.RED,
@@ -260,7 +256,7 @@ class FinancePage(QWidget):
         self.journal_search.textChanged.connect(self._load_journal)
         filters.addWidget(self.journal_search, 1)
 
-        open_doc_btn = make_icon_button("Aç", "list", "primary")
+        open_doc_btn = make_icon_button("Aç", "list", "secondary")
         open_doc_btn.setToolTip("Bagly resminamany aç")
         open_doc_btn.clicked.connect(self._open_selected_journal_doc)
         filters.addWidget(open_doc_btn)
@@ -1015,7 +1011,7 @@ class FinancePage(QWidget):
             QMessageBox.warning(self, "Ýalňyşlyk", str(err))
 
     def _open_adjustment_dialog(self) -> None:
-        dlg = CashAdjustmentDialog(parent=self)
+        dlg = CashAdjustmentDialog(parent=self, on_zero_cash=self._zero_cash_dialog)
         if dlg.exec():
             self.refresh_data()
 

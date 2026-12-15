@@ -57,13 +57,23 @@ class AlertBanner(QFrame):
         self._msg_lbl.setStyleSheet(f"color: {theme.DANGER_TEXT}; font-weight: 700;")
         row.addWidget(self._msg_lbl, 1)
 
-        order_btn = make_button("Sargyt et", "primary")
-        order_btn.setFixedHeight(28)
+        order_btn = make_button("Sargyt et", "danger")
+        order_btn.setFixedHeight(32)
+        order_btn.setStyleSheet(
+            f"QPushButton {{ background: {theme.DANGER}; color: white; border: 0; "
+            "border-radius: 7px; padding: 0 12px; font-weight: 700; font-size: 9pt; }"
+            "QPushButton:hover { background: #A52A16; }"
+        )
         order_btn.clicked.connect(self.orderClicked.emit)
         row.addWidget(order_btn)
 
         all_btn = make_button("Ähli harytlar", "ghost")
-        all_btn.setFixedHeight(28)
+        all_btn.setFixedHeight(32)
+        all_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {theme.DANGER_TEXT}; border: 0; "
+            "border-radius: 7px; padding: 0 10px; font-weight: 600; font-size: 9pt; }"
+            "QPushButton:hover { background: rgba(180,35,24,0.08); }"
+        )
         all_btn.clicked.connect(self.allItemsClicked.emit)
         row.addWidget(all_btn)
 
@@ -106,45 +116,52 @@ class StoreStatusStrip(Card):
     stockClicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(margins=(14, 9, 14, 9), spacing=0)
+        super().__init__(margins=(8, 6, 8, 6), spacing=0)
         if parent is not None:
             self.setParent(parent)
 
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(0)
 
         self._sim_box, self._sim_val, self._sim_sub = self._make_tile(
-            "Simurg bergisi →", theme.ACCENT_BG, "#FDBA74", theme.SALES_TEXT, self.simurgClicked
+            "Simurg bergisi", theme.SALES_TEXT, self.simurgClicked
         )
         self._sup_box, self._sup_val, self._sup_sub = self._make_tile(
-            "Üpjün edijilere bergi →", theme.SURFACE_SUBTLE, theme.BORDER, theme.TEXT, self.suppliersClicked
+            "Üpjün edijilere bergi", theme.TEXT, self.suppliersClicked
         )
         self._val_box, self._val_val, self._val_sub = self._make_tile(
-            "Sklad jemi baha →", theme.PURCHASES_BG, "#BFDBFE", theme.PURCHASES, self.stockValuationClicked
+            "Sklad jemi baha", theme.NAVY, self.stockValuationClicked
         )
         self._inv_box, self._inv_val, self._inv_sub = self._make_tile(
-            "Sklad häzir →", theme.SURFACE_SUBTLE, theme.BORDER, theme.TEXT, self.stockClicked
+            "Sklad häzir", theme.TEXT, self.stockClicked
         )
 
-        for box in (self._sim_box, self._sup_box, self._val_box, self._inv_box):
+        tiles = (self._sim_box, self._sup_box, self._val_box, self._inv_box)
+        for idx, box in enumerate(tiles):
             row.addWidget(box, 1)
+            if idx < len(tiles) - 1:
+                sep = QFrame()
+                sep.setFixedWidth(1)
+                sep.setStyleSheet(f"background: {theme.BORDER}; border: 0; margin: 6px 0;")
+                row.addWidget(sep)
 
         self.body.addLayout(row)
 
     @staticmethod
-    def _make_tile(title: str, bg: str, border: str, val_color: str, sig) -> tuple[QFrame, QLabel, QLabel]:
+    def _make_tile(title: str, val_color: str, sig) -> tuple[QFrame, QLabel, QLabel]:
         box = QFrame()
         box.setCursor(Qt.CursorShape.PointingHandCursor)
         box.setStyleSheet(
-            f"QFrame {{ background: {bg}; border: 1px solid {border}; border-radius: 9px; }}"
+            "QFrame { background: transparent; border: 0; border-radius: 7px; }"
+            f"QFrame:hover {{ background: {theme.SURFACE_HEADER}; }}"
         )
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setContentsMargins(12, 4, 12, 4)
         lay.setSpacing(1)
         t = QLabel(title)
         t.setStyleSheet(f"font-size: 8.2pt; font-weight: 600; color: {theme.MUTED}; background: transparent; border: 0;")
         v = QLabel("—")
-        v.setStyleSheet(f"font-size: 10.5pt; font-weight: 800; color: {val_color}; background: transparent; border: 0;")
+        v.setStyleSheet(f"font-size: 10.2pt; font-weight: 800; color: {val_color}; background: transparent; border: 0;")
         s = QLabel("")
         s.setStyleSheet(f"font-size: 7.9pt; color: {theme.MUTED}; background: transparent; border: 0;")
         lay.addWidget(t)
@@ -165,44 +182,24 @@ class StoreStatusStrip(Card):
         has_sim = tot["USD"] > ZERO or tot["TMT"] > ZERO
         self._sim_val.setText(f"${money_str(tot['USD'])}  |  {money_str(tot['TMT'])} TMT")
         self._sim_sub.setText(
-            f"Taýýar (≥5g): {money_str(rdy['TMT'])} TMT • {sim['total_items_count']} enjam"
+            f"Taýýar (≥5g): {money_str(rdy['TMT'])} TMT, {sim['total_items_count']} enjam"
             if has_sim
             else "Açyk Simurg bergisi ýok"
         )
-        if has_sim:
-            self._sim_box.setStyleSheet(
-                f"QFrame {{ background: {theme.ACCENT_BG}; border: 1px solid #FDBA74; border-radius: 9px; }}"
-            )
-            self._sim_val.setStyleSheet(
-                f"font-size: 10.5pt; font-weight: 800; color: {theme.SALES_TEXT}; background: transparent; border: 0;"
-            )
-        else:
-            self._sim_box.setStyleSheet(
-                f"QFrame {{ background: {theme.SURFACE_SUBTLE}; border: 1px solid {theme.BORDER}; border-radius: 9px; }}"
-            )
-            self._sim_val.setStyleSheet(
-                f"font-size: 10.5pt; font-weight: 800; color: {theme.MUTED}; background: transparent; border: 0;"
-            )
+        self._sim_val.setStyleSheet(
+            f"font-size: 10.2pt; font-weight: 800; color: {theme.SALES_TEXT if has_sim else theme.MUTED}; "
+            "background: transparent; border: 0;"
+        )
 
         # Поставщики: красный ТОЛЬКО если долг > 0, иначе нейтральный (D2)
         sp = data.debts["supplier_payables"]
         has_sup = sp["USD"] > ZERO or sp["TMT"] > ZERO
         self._sup_val.setText(f"${money_str(sp['USD'])}  |  {money_str(sp['TMT'])} TMT")
         self._sup_sub.setText("Tölenmeli bergi bar" if has_sup else "Bergi ýok")
-        if has_sup:
-            self._sup_box.setStyleSheet(
-                f"QFrame {{ background: {theme.DANGER_BG}; border: 1px solid {theme.DANGER_BORDER}; border-radius: 9px; }}"
-            )
-            self._sup_val.setStyleSheet(
-                f"font-size: 10.5pt; font-weight: 800; color: {theme.DANGER_TEXT}; background: transparent; border: 0;"
-            )
-        else:
-            self._sup_box.setStyleSheet(
-                f"QFrame {{ background: {theme.SURFACE_SUBTLE}; border: 1px solid {theme.BORDER}; border-radius: 9px; }}"
-            )
-            self._sup_val.setStyleSheet(
-                f"font-size: 10.5pt; font-weight: 800; color: {theme.MUTED}; background: transparent; border: 0;"
-            )
+        self._sup_val.setStyleSheet(
+            f"font-size: 10.2pt; font-weight: 800; color: {theme.DANGER_TEXT if has_sup else theme.MUTED}; "
+            "background: transparent; border: 0;"
+        )
 
         sv = data.stock_val
         self._val_val.setText(f"${money_str(sv['total_in_usd'])}  |  {money_str(sv['total_in_tmt'])} TMT")
@@ -352,7 +349,7 @@ class StockRunwayCard(Card):
         title = QLabel("Näçe güne ýeter")
         title.setObjectName("cardTitle")
         head.addWidget(title, 1)
-        all_btn = make_button("Ählisi →", "link")
+        all_btn = make_button("Ählisi", "link")
         all_btn.clicked.connect(self.allItemsClicked.emit)
         head.addWidget(all_btn)
         self.body.addLayout(head)
@@ -439,7 +436,7 @@ class SlowStockCard(Card):
         title = QLabel("Doňan harytlar")
         title.setObjectName("cardTitle")
         head.addWidget(title, 1)
-        all_btn = make_button("Sklad →", "link")
+        all_btn = make_button("Sklad", "link")
         all_btn.clicked.connect(self.allItemsClicked.emit)
         head.addWidget(all_btn)
         self.body.addLayout(head)
