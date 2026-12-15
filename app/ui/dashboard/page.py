@@ -364,6 +364,17 @@ class NewDashboardPage(QWidget):
         else:
             self.kpi_profit.set_split_line(None, tooltip=split_tip)
 
+        if data.sales_simurg_tmt > 0:
+            self.kpi_sales.set_split_line(
+                f"Nagt: {money_str(data.sales_cash_tmt)}  •  Simurg: {money_str(data.sales_simurg_tmt)}",
+                tooltip=(
+                    f"Nagt satyşlar: {money_str(data.sales_cash_tmt)} TMT\n"
+                    f"Simurg satyşlary: {money_str(data.sales_simurg_tmt)} TMT"
+                ),
+            )
+        else:
+            self.kpi_sales.set_split_line(None)
+
         self.kpi_sales.set_data(data.kpi["sales"])
         self.kpi_profit.set_data(data.kpi["profit"])
         self.kpi_purchases.set_data(data.kpi["purchases"])

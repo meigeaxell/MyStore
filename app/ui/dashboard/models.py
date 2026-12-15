@@ -164,3 +164,5 @@ class DashboardData:
     generated_at: datetime
     goals: list[GoalProgress] = field(default_factory=list)
     profit_by_filter: dict[str, Money] = field(default_factory=dict)
+    sales_cash_tmt: Decimal = ZERO
+    sales_simurg_tmt: Decimal = ZERO

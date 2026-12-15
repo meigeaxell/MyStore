@@ -424,8 +424,14 @@ class SettingsService:
         })
 
     @staticmethod
-    def get_service_default_price(product_id: int, session=None) -> tuple[Decimal, str] | None:
-        """Возвращает базовую цену продажи для услуги (Servis)."""
+    def get_service_pricing(product_id: int, session=None) -> dict:
+        """Возвращает настройки ценообразования услуги (fixed или percent)."""
+        default = {
+            "unit_price": Decimal("0.00"),
+            "currency": "TMT",
+            "pricing_mode": "fixed",
+            "profit_percent": Decimal("0.00"),
+        }
         if session is not None:
             row = session.scalar(select(Setting).where(Setting.key == "service_default_prices"))
             raw = row.value if row and row.value else "{}"
@@ -434,20 +440,38 @@ class SettingsService:
         try:
             data = json.loads(raw) if raw else {}
             entry = data.get(str(product_id))
-            if isinstance(entry, dict) and "unit_price" in entry:
-                price = Decimal(str(entry["unit_price"]))
+            if isinstance(entry, dict):
+                price = max(Decimal("0.00"), Decimal(str(entry.get("unit_price", "0.00"))))
                 curr = str(entry.get("currency", "TMT")).strip().upper()
-                if price >= Decimal(0) and curr in ("USD", "TMT"):
-                    return price, curr
+                if curr not in ("USD", "TMT"):
+                    curr = "TMT"
+                mode = str(entry.get("pricing_mode", "fixed")).strip().lower()
+                if mode not in ("fixed", "percent"):
+                    mode = "fixed"
+                pct = max(Decimal("0.00"), min(Decimal(100), Decimal(str(entry.get("profit_percent", "0.00")))))
+                return {
+                    "unit_price": price,
+                    "currency": curr,
+                    "pricing_mode": mode,
+                    "profit_percent": pct,
+                }
         except (ValueError, InvalidOperation):
             pass
-        return None
+        return default
+
+    @staticmethod
+    def get_service_default_price(product_id: int, session=None) -> tuple[Decimal, str] | None:
+        """Возвращает базовую цену продажи для услуги (Servis)."""
+        cfg = SettingsService.get_service_pricing(product_id, session=session)
+        return cfg["unit_price"], cfg["currency"]
 
     @staticmethod
     def set_service_default_price(
         product_id: int,
         unit_price: Decimal | float | str,
         currency: str = "TMT",
+        pricing_mode: str = "fixed",
+        profit_percent: Decimal | float | str = Decimal("0.00"),
         session=None,
     ) -> None:
         if session is not None:
@@ -463,9 +487,13 @@ class SettingsService:
         except ValueError:
             data = {}
         price_dec = Decimal(str(unit_price))
+        mode = "percent" if str(pricing_mode).strip().lower() == "percent" else "fixed"
+        pct_dec = max(Decimal("0.00"), min(Decimal(100), Decimal(str(profit_percent or "0.00"))))
         data[str(product_id)] = {
             "unit_price": f"{price_dec:.2f}",
             "currency": (currency or "TMT").strip().upper(),
+            "pricing_mode": mode,
+            "profit_percent": f"{pct_dec:.2f}",
         }
         serialized = json.dumps(data, ensure_ascii=False)
         if session is not None:

@@ -91,7 +91,7 @@ class FinancePage(QWidget):
         title_col.addWidget(subtitle)
         header.addLayout(title_col, 1)
 
-        add_exp_btn = make_icon_button("+ Çykdajy ýaz", "plus", "secondary")
+        add_exp_btn = make_icon_button("Çykdajy ýaz", "plus", "secondary")
         add_exp_btn.clicked.connect(lambda: self._open_expense_dialog())
         header.addWidget(add_exp_btn)
 
@@ -753,7 +753,7 @@ class FinancePage(QWidget):
         self.expenses_search.textChanged.connect(lambda _t: self._exp_search_timer.start())
         filters.addWidget(self.expenses_search, 1)
 
-        add_btn = make_icon_button("+ Täze çykdajy", "plus", "primary")
+        add_btn = make_icon_button("Täze çykdajy", "plus", "primary")
         add_btn.clicked.connect(lambda: self._open_expense_dialog())
         filters.addWidget(add_btn)
 

@@ -499,7 +499,8 @@ def build_monthly_html(report: dict) -> str:
             _kpi_card(
                 "Satyş (Выручка)",
                 f"{_fmt(kpi['revenue_eq_tmt'])} TMT",
-                f"{_fmt(kpi['revenue_tmt'])} TMT • ${_fmt(kpi['revenue_usd'])} • {kpi['active_sales_count']} çek",
+                f"Nagt: {_fmt(_m(kpi['revenue_eq_tmt'] - segs['simurg']['revenue_tmt']))} • "
+                f"Simurg: {_fmt(segs['simurg']['revenue_tmt'])} • {kpi['active_sales_count']} çek",
                 "#1D4ED8",
             ),
             _kpi_card(

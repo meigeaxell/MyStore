@@ -534,17 +534,23 @@ class SettingsPage(QWidget):
         _std_field(self.srv_name_input)
         self.srv_name_input.setPlaceholderText("Hyzmat ady * (mysal: Ekran çalyşmak, Diagnostika, Proşiwka)")
 
+        self.srv_mode_combo = style_combo(QComboBox())
+        _std_field(self.srv_mode_combo)
+        self.srv_mode_combo.addItem("Fiksirlenen baha", "fixed")
+        self.srv_mode_combo.addItem("Göterim (%) — Komissiýa", "percent")
+        self.srv_mode_combo.setMinimumWidth(175)
+
         self.srv_price_spin = QDoubleSpinBox()
         _std_field(self.srv_price_spin)
         self.srv_price_spin.setRange(0, 10_000_000)
         self.srv_price_spin.setDecimals(2)
         self.srv_price_spin.setPrefix("Baha: ")
-        self.srv_price_spin.setMinimumWidth(140)
+        self.srv_price_spin.setMinimumWidth(135)
 
         self.srv_curr_combo = style_combo(QComboBox())
         _std_field(self.srv_curr_combo)
         self.srv_curr_combo.addItems(["TMT", "USD"])
-        self.srv_curr_combo.setFixedWidth(96)
+        self.srv_curr_combo.setFixedWidth(92)
 
         self.srv_cost_spin = QDoubleSpinBox()
         _std_field(self.srv_cost_spin)
@@ -552,12 +558,27 @@ class SettingsPage(QWidget):
         self.srv_cost_spin.setDecimals(2)
         self.srv_cost_spin.setPrefix("Öz bahasy: ")
         self.srv_cost_spin.setToolTip("Adatça 0 (100% peýda), ýöne gerek bolsa görkezip bolýar")
-        self.srv_cost_spin.setMinimumWidth(155)
+        self.srv_cost_spin.setMinimumWidth(145)
+
+        self.srv_percent_spin = QDoubleSpinBox()
+        _std_field(self.srv_percent_spin)
+        self.srv_percent_spin.setRange(0.01, 100.0)
+        self.srv_percent_spin.setDecimals(2)
+        self.srv_percent_spin.setValue(2.0)
+        self.srv_percent_spin.setPrefix("Peýda: ")
+        self.srv_percent_spin.setSuffix(" %")
+        self.srv_percent_spin.setToolTip("Mysal: 50 USD geçirimden 2% peýda (1 USD peýda, 49 USD öz bahasy)")
+        self.srv_percent_spin.setMinimumWidth(145)
+        self.srv_percent_spin.hide()
+
+        self.srv_mode_combo.currentIndexChanged.connect(self._on_service_mode_changed)
 
         row1.addWidget(self.srv_name_input, 2)
+        row1.addWidget(self.srv_mode_combo)
         row1.addWidget(self.srv_price_spin, 1)
         row1.addWidget(self.srv_curr_combo)
         row1.addWidget(self.srv_cost_spin, 1)
+        row1.addWidget(self.srv_percent_spin, 1)
         form_card.body.addLayout(row1)
 
         row2 = QHBoxLayout()
@@ -1263,14 +1284,29 @@ class SettingsPage(QWidget):
 
     # ── Non-Inventory Services Management ─────────────────────────────
 
+    def _on_service_mode_changed(self) -> None:
+        is_pct = self.srv_mode_combo.currentData() == "percent"
+        self.srv_cost_spin.setVisible(not is_pct)
+        self.srv_percent_spin.setVisible(is_pct)
+        self.srv_price_spin.setPrefix("Adaty jemi: " if is_pct else "Baha: ")
+
     def _reload_services_table(self) -> None:
         if not hasattr(self, "services_table"):
             return
         self._services_list = list_services(include_inactive=True)
         self.services_table.setRowCount(len(self._services_list))
         for i, s in enumerate(self._services_list):
-            p_txt = f"{money_str(s['default_price'])} {s['price_currency']}" if s["default_price"] > 0 else "—"
-            c_txt = f"{money_str(s['default_cost'])} {s['cost_currency']}" if s["default_cost"] > 0 else "0.00"
+            is_pct = s.get("pricing_mode") == "percent"
+            p_txt = (
+                f"{money_str(s['default_price'])} {s['price_currency']}"
+                if s["default_price"] > 0
+                else ("Kassada" if is_pct else "—")
+            )
+            c_txt = (
+                f"Peýda: {s.get('profit_percent', Decimal('0.00')):.2f}%"
+                if is_pct
+                else (f"{money_str(s['default_cost'])} {s['cost_currency']}" if s["default_cost"] > 0 else "0.00")
+            )
             st_txt = "Işjeň" if s["is_active"] else "Öçürilen"
             vals = [s["sku"], s["name"], s["description"] or "—", p_txt, c_txt, st_txt]
             for c, val in enumerate(vals):
@@ -1288,22 +1324,31 @@ class SettingsPage(QWidget):
         s = self._services_list[row]
         self._editing_service_id = s["id"]
         self.srv_name_input.setText(s["name"])
+        mode_idx = self.srv_mode_combo.findData(s.get("pricing_mode", "fixed"))
+        if mode_idx >= 0:
+            self.srv_mode_combo.setCurrentIndex(mode_idx)
         self.srv_price_spin.setValue(float(s["default_price"]))
         self.srv_curr_combo.setCurrentText(s["price_currency"])
         self.srv_cost_spin.setValue(float(s["default_cost"]))
+        self.srv_percent_spin.setValue(float(s.get("profit_percent") or 2.0))
         self.srv_desc_input.setText(s["description"])
+        self._on_service_mode_changed()
         self.srv_save_btn.setText("Üýtgetmäni ýatda sakla")
 
     def _reset_service_form(self) -> None:
         self._editing_service_id = None
         self.srv_name_input.clear()
+        self.srv_mode_combo.setCurrentIndex(0)
         self.srv_price_spin.setValue(0.0)
         self.srv_cost_spin.setValue(0.0)
+        self.srv_percent_spin.setValue(2.0)
         self.srv_desc_input.clear()
+        self._on_service_mode_changed()
         self.srv_save_btn.setText("Serwis goş")
 
     def _save_service_entry(self) -> None:
         try:
+            mode = str(self.srv_mode_combo.currentData() or "fixed")
             save_service(
                 service_id=self._editing_service_id,
                 name=self.srv_name_input.text(),
@@ -1312,6 +1357,8 @@ class SettingsPage(QWidget):
                 default_cost=Decimal(f"{self.srv_cost_spin.value():.2f}"),
                 cost_currency=self.srv_curr_combo.currentText(),
                 description=self.srv_desc_input.text(),
+                pricing_mode=mode,
+                profit_percent=Decimal(f"{self.srv_percent_spin.value():.2f}"),
             )
             self._reset_service_form()
             self._reload_services_table()

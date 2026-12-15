@@ -476,7 +476,20 @@ class SalesService:
             total_sale_amount_doc_curr += line_amount_doc_curr
 
             # Определяем историческую себестоимость на момент продажи
-            if "unit_cost" in item_data and item_data["unit_cost"] is not None:
+            srv_pricing = None
+            if is_service:
+                from app.services.settings_service import SettingsService
+
+                srv_pricing = SettingsService.get_service_pricing(product.id, session=session)
+
+            if srv_pricing and srv_pricing["pricing_mode"] == "percent" and srv_pricing["profit_percent"] > 0:
+                # Процентный сервис (например, перевод 50 USD @ 2%): чек = 50, себестоимость = 49, прибыль = 1
+                net_unit_price = max(Decimal("0.00"), unit_price - (discount / quantity))
+                profit_unit = _money(net_unit_price * srv_pricing["profit_percent"] / Decimal(100))
+                unit_cost = max(Decimal("0.00"), _money(net_unit_price - profit_unit))
+                cost_currency = item_currency
+                cost_rate = exchange_rate
+            elif "unit_cost" in item_data and item_data["unit_cost"] is not None:
                 unit_cost = _money(_decimal(item_data["unit_cost"]))
                 cost_currency = str(item_data.get("cost_currency", currency)).strip().upper()
                 cost_rate = _validate_rate(item_data.get("cost_exchange_rate", exchange_rate))

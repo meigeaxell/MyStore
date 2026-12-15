@@ -1361,10 +1361,13 @@ def list_services(include_inactive: bool = False) -> list[dict]:
             pe = prices_map.get(str(p.id))
             ce = costs_map.get(str(p.id))
             p_val, p_cur = Decimal("0.00"), "TMT"
-            if isinstance(pe, dict) and "unit_price" in pe:
+            p_mode, p_pct = "fixed", Decimal("0.00")
+            if isinstance(pe, dict):
                 with contextlib.suppress(InvalidOperation, ValueError, TypeError):
-                    p_val = Decimal(str(pe["unit_price"])).quantize(Decimal("0.01"))
+                    p_val = Decimal(str(pe.get("unit_price", "0.00"))).quantize(Decimal("0.01"))
                     p_cur = str(pe.get("currency", "TMT")).strip().upper() or "TMT"
+                    p_mode = "percent" if str(pe.get("pricing_mode", "fixed")).strip().lower() == "percent" else "fixed"
+                    p_pct = Decimal(str(pe.get("profit_percent", "0.00"))).quantize(Decimal("0.01"))
             c_val, c_cur = Decimal("0.00"), "TMT"
             if isinstance(ce, dict) and "unit_cost" in ce:
                 with contextlib.suppress(InvalidOperation, ValueError, TypeError):
@@ -1379,6 +1382,8 @@ def list_services(include_inactive: bool = False) -> list[dict]:
                 "price_currency": p_cur,
                 "default_cost": c_val,
                 "cost_currency": c_cur,
+                "pricing_mode": p_mode,
+                "profit_percent": p_pct,
                 "is_active": bool(p.is_active),
             })
         return result
@@ -1392,6 +1397,8 @@ def save_service(
     default_cost: Decimal | float | str = Decimal("0.00"),
     cost_currency: str = "TMT",
     description: str = "",
+    pricing_mode: str = "fixed",
+    profit_percent: Decimal | float | str = Decimal("0.00"),
 ) -> Product:
     """Создаёт или обновляет бесштучную услугу (Servis) без остатков на складе."""
     clean_name = (name or "").strip()
@@ -1403,12 +1410,23 @@ def save_service(
     c_curr = (cost_currency or "TMT").strip().upper()
     if c_curr not in ("TMT", "USD"):
         c_curr = "TMT"
+    mode = "percent" if str(pricing_mode).strip().lower() == "percent" else "fixed"
+    try:
+        pct_dec = Decimal(str(profit_percent or 0)).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        pct_dec = Decimal("0.00")
+    if mode == "percent" and not (Decimal("0.00") < pct_dec <= Decimal("100.00")):
+        raise ValueError("Peýda göterimi 0.01% bilen 100% aralygynda bolmaly.")
     try:
         price_dec = max(Decimal("0.00"), Decimal(str(default_price or 0)).quantize(Decimal("0.01")))
     except (InvalidOperation, ValueError):
         price_dec = Decimal("0.00")
     try:
-        cost_dec = max(Decimal("0.00"), Decimal(str(default_cost or 0)).quantize(Decimal("0.01")))
+        cost_dec = (
+            Decimal("0.00")
+            if mode == "percent"
+            else max(Decimal("0.00"), Decimal(str(default_cost or 0)).quantize(Decimal("0.01")))
+        )
     except (InvalidOperation, ValueError):
         cost_dec = Decimal("0.00")
 
@@ -1442,7 +1460,14 @@ def save_service(
             prod.min_stock_quantity = 0
             session.flush()
 
-        SettingsService.set_service_default_price(prod.id, price_dec, p_curr, session=session)
+        SettingsService.set_service_default_price(
+            prod.id,
+            price_dec,
+            p_curr,
+            pricing_mode=mode,
+            profit_percent=pct_dec if mode == "percent" else Decimal("0.00"),
+            session=session,
+        )
         SettingsService.set_product_default_cost(prod.id, cost_dec, c_curr, session=session)
 
         import contextlib

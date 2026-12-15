@@ -1200,11 +1200,12 @@ class SalesPage(QWidget):
             empty_act.setEnabled(False)
         else:
             for srv in services:
-                p_txt = (
-                    f" — {money_str(srv['default_price'])} {srv['price_currency']}"
-                    if srv["default_price"] > 0
-                    else ""
-                )
+                if srv.get("pricing_mode") == "percent":
+                    p_txt = f" — {srv.get('profit_percent', Decimal('0.00')):.2f}% peýda"
+                elif srv["default_price"] > 0:
+                    p_txt = f" — {money_str(srv['default_price'])} {srv['price_currency']}"
+                else:
+                    p_txt = ""
                 act = menu.addAction(f"{srv['name']}{p_txt}")
                 act.triggered.connect(lambda _=False, sid=srv["id"]: self._add_service_to_cart(sid))
         menu.exec(self.service_pick_btn.mapToGlobal(self.service_pick_btn.rect().bottomLeft()))
@@ -1262,21 +1263,25 @@ class SalesPage(QWidget):
                 fallback_currency=cur,
                 fallback_rate=rate,
             )
+            srv_profit_pct = Decimal("0.00")
             if is_srv:
-                srv_p = SettingsService.get_service_default_price(product.id, session=session)
-                if srv_p is not None and srv_p[0] > 0:
-                    default_unit_price = _convert_currency(srv_p[0], srv_p[1], cur, rate)
+                srv_cfg = SettingsService.get_service_pricing(product.id, session=session)
+                if srv_cfg["unit_price"] > 0:
+                    default_unit_price = _convert_currency(srv_cfg["unit_price"], srv_cfg["currency"], cur, rate)
+                if srv_cfg["pricing_mode"] == "percent" and srv_cfg["profit_percent"] > 0:
+                    srv_profit_pct = srv_cfg["profit_percent"]
             cat_obj = session.get(Category, product.category_id)
             cat_name = cat_obj.name if cat_obj else ""
 
         self.cart_items.append({
             "product_id": product.id,
             "name": product.name,
-            "category": "Serwis" if is_srv else cat_name,
+            "category": f"Serwis ({srv_profit_pct:.2f}%)" if srv_profit_pct > 0 else ("Serwis" if is_srv else cat_name),
             "brand": "" if is_srv else (product.brand or "").strip(),
             "model": (product.model or "").strip(),
             "imei": imei,
             "is_service": is_srv,
+            "profit_percent": srv_profit_pct,
             "quantity": 1,
             "unit_price": default_unit_price,
             "unit_cost": unit_cost,
@@ -1299,6 +1304,11 @@ class SalesPage(QWidget):
     def _item_cost_in_receipt_currency(self, item: dict) -> Decimal:
         cur = self.currency_combo.currentText()
         rate = Decimal(f"{self.rate_spin.value():.4f}")
+        pct = Decimal(str(item.get("profit_percent", "0.00")))
+        if pct > Decimal("0.00"):
+            price = Decimal(str(item.get("unit_price", "0.00")))
+            profit_u = (price * pct / Decimal(100)).quantize(Decimal("0.01"))
+            return max(Decimal("0.00"), (price - profit_u).quantize(Decimal("0.01")))
         cost_amt = Decimal(str(item.get("unit_cost", "0.00")))
         cost_cur = item.get("cost_currency", cur)
         return _convert_currency(cost_amt, cost_cur, cur, rate)

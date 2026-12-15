@@ -453,6 +453,8 @@ class DashboardService:
 
         # Аккумуляторы KPI (текущий период, LFL текущий/прошлый, 14-дневный sparkline)
         cur_sales_money = Money()
+        cur_sales_cash_tmt = ZERO
+        cur_sales_simurg_tmt = ZERO
         cur_profit_money = Money()
         cur_pur_money = Money()
 
@@ -587,6 +589,10 @@ class DashboardService:
                     eq_tmt=line.rev_eq_tmt,
                 )
                 cur_sales_money = cur_sales_money.add(rev_money)
+                if is_sim:
+                    cur_sales_simurg_tmt = _money(cur_sales_simurg_tmt + line.rev_eq_tmt)
+                else:
+                    cur_sales_cash_tmt = _money(cur_sales_cash_tmt + line.rev_eq_tmt)
                 for fkey in matching_filters:
                     sl = buckets[b_idx].by_filter[fkey]
                     sl.sales = sl.sales.add(rev_money)
@@ -1258,4 +1264,6 @@ class DashboardService:
             generated_at=datetime.now(),
             goals=goals_progress,
             profit_by_filter=cur_profit_by_filter,
+            sales_cash_tmt=cur_sales_cash_tmt,
+            sales_simurg_tmt=cur_sales_simurg_tmt,
         )

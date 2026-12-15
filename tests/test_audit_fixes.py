@@ -321,13 +321,15 @@ def test_mobile_product_update_preserves_stock_and_ws_rejects_non_dict(isolated_
     assert resp["data"]["product"]["brand"] == "Anker"
 
 
-def test_inventory_selector_dialog_provides_sku(isolated_db):
+def test_inventory_selector_dialog_provides_sku(isolated_db, monkeypatch):
     from PySide6.QtWidgets import QApplication
 
+    import app.ui.selection_dialogs as sel_mod
     from app.ui.selection_dialogs import InventorySelectorDialog
 
     _app = QApplication.instance() or QApplication([])
     sf, _, _ = isolated_db
+    monkeypatch.setattr(sel_mod, "SessionLocal", sf)
     with sf() as session, session.begin():
         cat = Category(name="Acc", code="ACC", is_active=True)
         session.add(cat)
@@ -396,14 +398,22 @@ def test_batched_finance_and_report_queries_and_cash_adjustment_and_storno(isola
         assert isinstance(ReportService.get_customer_report(session), list)
 
 
-def test_phone_fields_form_and_split_dialogs_smoke(isolated_db):
+def test_phone_fields_form_and_split_dialogs_smoke(isolated_db, monkeypatch):
     from PySide6.QtWidgets import QApplication
 
+    import app.ui.finance_dialogs as fin_dlg_mod
+    import app.ui.purchase_dialogs as pur_dlg_mod
+    import app.ui.sales_dialogs as sale_dlg_mod
+    import app.ui.stock_dialogs as stock_dlg_mod
     from app.ui.finance_dialogs import CashAdjustmentDialog, ExpenseDialog
     from app.ui.phone_form import PhoneFieldsForm, format_phone_spec
     from app.ui.purchase_dialogs import QuickPhonePurchaseDialog, RefundDialog
     from app.ui.sales_dialogs import HeldCartsDialog
     from app.ui.stock_dialogs import StandalonePhoneIntakeDialog
+
+    sf, _, _ = isolated_db
+    for mod in (fin_dlg_mod, pur_dlg_mod, sale_dlg_mod, stock_dlg_mod):
+        monkeypatch.setattr(mod, "SessionLocal", sf)
 
     _app = QApplication.instance() or QApplication([])
     form = PhoneFieldsForm(fixed_currency="USD", show_currency_and_rate=False)
@@ -558,3 +568,75 @@ def test_purchase_cross_currency_payment_fallback(isolated_db, monkeypatch):
         b = FinanceService.get_register_balances(session)
         assert b["usd_balance"] == Decimal("0.00")
         assert b["tmt_balance"] == Decimal("3000.00")
+
+
+def test_percentage_service_pricing_and_dashboard_nagt_simurg_split(isolated_db):
+    from datetime import date, datetime
+
+    from sqlalchemy import select
+
+    from app.repositories.product_repository import list_services, save_service
+    from app.services.dashboard_service import DashboardService
+    from app.ui.dashboard.timescale import build_timescale
+
+    sf, _, _ = isolated_db
+
+    # Создаём сервис «Pul geçirimi» с комиссией 2%
+    srv = save_service(
+        service_id=None,
+        name="Pul geçirimi",
+        default_price=Decimal("0.00"),
+        price_currency="USD",
+        pricing_mode="percent",
+        profit_percent=Decimal("2.00"),
+        description="2% komissiýa",
+    )
+    srvs = list_services(include_inactive=False)
+    assert len(srvs) == 1
+    assert srvs[0]["pricing_mode"] == "percent"
+    assert srvs[0]["profit_percent"] == Decimal("2.00")
+
+    with sf() as session:
+        # Продаём перевод $50.00: чек = $50.00, себестоимость = $49.00, прибыль = $1.00 (2%)
+        sale = SalesService.create_sale(
+            session=session,
+            items=[{"product_id": srv.id, "quantity": 1, "unit_price": Decimal("50.00"), "unit_cost": Decimal("0.00")}],
+            currency="USD",
+            exchange_rate=Decimal("20.0000"),
+            payments=[{"currency": "USD", "amount": Decimal("50.00"), "exchange_rate": Decimal("20.0000")}],
+        )
+        sale.sale_date = datetime(2026, 12, 10, 12, 0)
+
+        # Вторая продажа через Simurg для проверки разбивки Nagt / Simurg на дашборде
+        sim = SalesService.create_sale(
+            session=session,
+            items=[{"product_id": srv.id, "quantity": 1, "unit_price": Decimal("100.00")}],
+            currency="USD",
+            exchange_rate=Decimal("20.0000"),
+            payments=[],
+            allow_credit=True,
+            is_simurg=True,
+            customer_name="Simurg",
+        )
+        sim.sale_date = datetime(2026, 12, 10, 14, 0)
+        session.commit()
+
+        si = session.scalar(select(SaleItem).where(SaleItem.sale_id == sale.id))
+        assert si is not None
+        assert Decimal(str(si.unit_price)) == Decimal("50.00")
+        assert Decimal(str(si.unit_cost)) == Decimal("49.00")
+
+        pr = ReportService.get_profit_report(session)
+        assert pr["by_currency"]["USD"]["revenue"] == Decimal("150.00")
+        assert pr["by_currency"]["USD"]["cogs"] == Decimal("147.00")
+        assert pr["by_currency"]["USD"]["gross_profit"] == Decimal("3.00")
+
+        dash = DashboardService.load(
+            session=session,
+            scale=build_timescale("day", date(2026, 12, 10), date(2026, 12, 10)),
+            today=date(2026, 12, 10),
+            exchange_rate=Decimal("20.0000"),
+        )
+        assert dash.sales_cash_tmt == Decimal("1000.00")
+        assert dash.sales_simurg_tmt == Decimal("2000.00")
+        assert dash.kpi["profit"].current.eq_tmt == Decimal("60.00")
