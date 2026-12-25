@@ -6,6 +6,7 @@ import json
 from datetime import date, datetime
 from decimal import Decimal
 
+import app.services.search_engine  # noqa: F401 - регистрирует SearchSynonym и ProductOcrAlias в Base.metadata
 from app.models.category import Category
 from app.models.product import Product
 from app.models.stock_item import StockItem
@@ -186,11 +187,12 @@ def test_dashboard_multi_segment_goal_union_and_no_double_counting(isolated_db):
         assert g_overlap.segment == "imei,new_phone"
 
 
-def test_settings_page_multi_segment_ui(isolated_db):  # noqa: F811
+def test_settings_page_multi_segment_ui(isolated_db, monkeypatch):  # noqa: F811
     from PySide6.QtWidgets import QApplication
 
     from app.ui.settings_page import SettingsPage
 
+    monkeypatch.setattr("app.services.search_engine.SessionLocal", isolated_db)
     _app = QApplication.instance() or QApplication([])
     page = SettingsPage()
     page.goal_segment_picker.set_segments(["new_phone", "service"])
