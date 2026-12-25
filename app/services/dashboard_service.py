@@ -476,6 +476,8 @@ class DashboardService:
         goal_segments = ("all", "piece", "imei", "new_phone", "used_phone", "simurg", "service")
         month_sales_by_seg: dict[str, Decimal] = {seg: ZERO for seg in goal_segments}
         month_profit_by_seg: dict[str, Decimal] = {seg: ZERO for seg in goal_segments}
+        month_sales_lines: list[tuple[frozenset[str], Decimal]] = []
+        month_profit_lines: list[tuple[frozenset[str], Decimal]] = []
         cur_profit_by_filter: dict[str, Money] = {f: Money() for f in ("all", "imei", "piece")}
 
         # Для Топ-5 по прибыли (по товарам и по брендам для каждого фильтра)
@@ -543,11 +545,14 @@ class DashboardService:
             if is_sim:
                 line_segs.append("simurg")
 
+            line_seg_set = frozenset(line_segs)
             if plan_start <= sale_dt <= plan_end:
                 plan_fact_tmt = _money(plan_fact_tmt + line.rev_eq_tmt)
+                month_sales_lines.append((line_seg_set, line.rev_eq_tmt))
                 for seg in line_segs:
                     month_sales_by_seg[seg] = _money(month_sales_by_seg[seg] + line.rev_eq_tmt)
             if prof_ratio > Decimal(0) and recog_dt is not None and plan_start <= recog_dt <= plan_end:
+                month_profit_lines.append((line_seg_set, line.profit_eq_tmt))
                 for seg in line_segs:
                     month_profit_by_seg[seg] = _money(month_profit_by_seg[seg] + line.profit_eq_tmt)
 
@@ -1189,6 +1194,17 @@ class DashboardService:
             ("profit", "service"): "Peýda (Serwis)",
         }
 
+        short_seg_labels = {
+            "all": "Ählisi",
+            "piece": "Ştuk",
+            "imei": "IMEI",
+            "new_phone": "Täze tel.",
+            "used_phone": "B/U tel.",
+            "simurg": "Simurg",
+            "service": "Serwis",
+        }
+        metric_names = {"sales": "Satyş", "profit": "Peýda"}
+
         goals_progress: list[GoalProgress] = []
         for idx_g, g in enumerate(goals_cfg):
             if not isinstance(g, dict) or not g.get("enabled", True):
@@ -1196,9 +1212,11 @@ class DashboardService:
             metric = str(g.get("metric", "sales")).strip().lower()
             if metric not in ("sales", "profit"):
                 metric = "sales"
-            seg = str(g.get("segment", "all")).strip().lower()
-            if seg not in goal_segments:
-                seg = "all"
+            segs = SettingsService.normalize_goal_segments(
+                g.get("segments"),
+                str(g.get("segment", "all")),
+            )
+            seg_key = ",".join(segs)
             g_cur = str(g.get("currency", "TMT")).strip().upper()
             if g_cur not in ("TMT", "USD"):
                 g_cur = "TMT"
@@ -1209,18 +1227,36 @@ class DashboardService:
             if tgt <= ZERO:
                 continue
 
-            fact_tmt = month_sales_by_seg[seg] if metric == "sales" else month_profit_by_seg[seg]
+            if len(segs) == 1:
+                only_seg = segs[0]
+                fact_tmt = (
+                    month_sales_by_seg[only_seg]
+                    if metric == "sales"
+                    else month_profit_by_seg[only_seg]
+                )
+            else:
+                seg_set = frozenset(segs)
+                src_lines = month_sales_lines if metric == "sales" else month_profit_lines
+                fact_tmt = _money(
+                    sum((amt for line_set, amt in src_lines if line_set & seg_set), ZERO)
+                )
+
             fact_val = _convert(fact_tmt, "TMT", g_cur, rate) if g_cur == "USD" else fact_tmt
             exp_val = _money(tgt * Decimal(elapsed_days) / Decimal(plan_days))
             g_pct = int(((fact_val / tgt) * Decimal(100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
             g_behind = max(ZERO, _money(exp_val - fact_val))
-            lbl = str(g.get("label") or "").strip() or default_goal_labels.get((metric, seg), "Meýilnama")
+            if len(segs) == 1:
+                auto_lbl = default_goal_labels.get((metric, segs[0]), "Meýilnama")
+            else:
+                joined_segs = " + ".join(short_seg_labels.get(s, s) for s in segs)
+                auto_lbl = f"{metric_names.get(metric, 'Satyş')} ({joined_segs})"
+            lbl = str(g.get("label") or "").strip() or auto_lbl
             goals_progress.append(
                 GoalProgress(
                     goal_id=str(g.get("id") or f"goal_{idx_g + 1}"),
                     label=lbl,
                     metric=metric,
-                    segment=seg,
+                    segment=seg_key,
                     currency=g_cur,
                     target=tgt,
                     fact=fact_val,

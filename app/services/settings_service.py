@@ -310,6 +310,34 @@ class SettingsService:
     def set_split_dashboard_profit(enabled: bool) -> None:
         SettingsService.set_many({"dashboard_split_profit": "1" if enabled else "0"})
 
+    GOAL_SEGMENTS = ("all", "piece", "imei", "new_phone", "used_phone", "simurg", "service")
+
+    @staticmethod
+    def normalize_goal_segments(raw_segments, legacy_segment: str = "all") -> list[str]:
+        """Нормализует список сегментов цели (поддерживает список, CSV-строку и одиночный legacy segment)."""
+        valid_order = SettingsService.GOAL_SEGMENTS
+        valid_set = set(valid_order)
+        picked: set[str] = set()
+
+        if isinstance(raw_segments, (list, tuple, set)):
+            for item in raw_segments:
+                s = str(item or "").strip().lower()
+                if s in valid_set:
+                    picked.add(s)
+        elif isinstance(raw_segments, str) and raw_segments.strip():
+            for part in raw_segments.split(","):
+                s = part.strip().lower()
+                if s in valid_set:
+                    picked.add(s)
+
+        if not picked:
+            leg = str(legacy_segment or "all").strip().lower()
+            picked.add(leg if leg in valid_set else "all")
+
+        if "all" in picked:
+            return ["all"]
+        return [s for s in valid_order if s in picked]
+
     @staticmethod
     def get_monthly_goals() -> list[dict]:
         """Возвращает настраиваемый список месячных целей (Aýlyk meýilnama).
@@ -319,7 +347,8 @@ class SettingsService:
             "id": str,
             "label": str,
             "metric": "sales" | "profit",
-            "segment": "all" | "piece" | "imei" | "new_phone" | "used_phone" | "simurg" | "service",
+            "segments": list[str],  # 1 или несколько сегментов из GOAL_SEGMENTS
+            "segment": str,         # первый сегмент (для обратной совместимости)
             "target": str (Decimal string),
             "currency": "TMT" | "USD",
             "enabled": bool,
@@ -331,7 +360,6 @@ class SettingsService:
                 parsed = json.loads(raw)
                 if isinstance(parsed, list):
                     valid_metrics = {"sales", "profit"}
-                    valid_segments = {"all", "piece", "imei", "new_phone", "used_phone", "simurg", "service"}
                     clean: list[dict] = []
                     for idx, item in enumerate(parsed):
                         if not isinstance(item, dict):
@@ -339,9 +367,10 @@ class SettingsService:
                         metric = str(item.get("metric", "sales")).strip().lower()
                         if metric not in valid_metrics:
                             metric = "sales"
-                        segment = str(item.get("segment", "all")).strip().lower()
-                        if segment not in valid_segments:
-                            segment = "all"
+                        segments = SettingsService.normalize_goal_segments(
+                            item.get("segments"),
+                            str(item.get("segment", "all")),
+                        )
                         curr = str(item.get("currency", "TMT")).strip().upper()
                         if curr not in ("TMT", "USD"):
                             curr = "TMT"
@@ -355,7 +384,8 @@ class SettingsService:
                             "id": str(item.get("id") or f"goal_{idx + 1}"),
                             "label": str(item.get("label") or "").strip(),
                             "metric": metric,
-                            "segment": segment,
+                            "segments": segments,
+                            "segment": segments[0],
                             "target": f"{tgt:.2f}",
                             "currency": curr,
                             "enabled": bool(item.get("enabled", True)),
@@ -374,6 +404,7 @@ class SettingsService:
                         "id": "goal_legacy_sales",
                         "label": "Umumy satyş",
                         "metric": "sales",
+                        "segments": ["all"],
                         "segment": "all",
                         "target": f"{val:.2f}",
                         "currency": "TMT",
@@ -393,9 +424,10 @@ class SettingsService:
             metric = str(g.get("metric", "sales")).strip().lower()
             if metric not in ("sales", "profit"):
                 metric = "sales"
-            segment = str(g.get("segment", "all")).strip().lower()
-            if segment not in ("all", "piece", "imei", "new_phone", "used_phone", "simurg", "service"):
-                segment = "all"
+            segments = SettingsService.normalize_goal_segments(
+                g.get("segments"),
+                str(g.get("segment", "all")),
+            )
             curr = str(g.get("currency", "TMT")).strip().upper()
             if curr not in ("TMT", "USD"):
                 curr = "TMT"
@@ -410,13 +442,21 @@ class SettingsService:
                 "id": str(g.get("id") or f"goal_{idx + 1}"),
                 "label": str(g.get("label") or "").strip(),
                 "metric": metric,
-                "segment": segment,
+                "segments": segments,
+                "segment": segments[0],
                 "target": f"{tgt:.2f}",
                 "currency": curr,
                 "enabled": enabled,
             }
             clean.append(entry)
-            if not legacy_sales_tmt and enabled and metric == "sales" and segment == "all" and curr == "TMT" and tgt > 0:
+            if (
+                not legacy_sales_tmt
+                and enabled
+                and metric == "sales"
+                and segments == ["all"]
+                and curr == "TMT"
+                and tgt > 0
+            ):
                 legacy_sales_tmt = f"{tgt:.2f}"
         SettingsService.set_many({
             "dashboard_monthly_goals": json.dumps(clean, ensure_ascii=False),

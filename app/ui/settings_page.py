@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -74,6 +76,87 @@ _GOAL_SEGMENTS = (
 )
 _METRIC_LABELS = dict(_GOAL_METRICS)
 _SEGMENT_LABELS = dict(_GOAL_SEGMENTS)
+_SEGMENT_SHORT_LABELS = {
+    "all": "Ähli harytlar",
+    "piece": "Ştuk",
+    "imei": "IMEI",
+    "new_phone": "Täze tel.",
+    "used_phone": "B/U tel.",
+    "simurg": "Simurg",
+    "service": "Serwis",
+}
+
+
+def _format_segments_label(segments: list[str], short: bool = False) -> str:
+    norm = SettingsService.normalize_goal_segments(segments)
+    if len(norm) == 1:
+        return _SEGMENT_LABELS.get(norm[0], norm[0])
+    labels = _SEGMENT_SHORT_LABELS if short else _SEGMENT_LABELS
+    return " + ".join(labels.get(s, s) for s in norm)
+
+
+class _MultiSegmentPicker(QPushButton):
+    """Выпадающая кнопка с чекбоксами для выбора одного или нескольких видов товаров."""
+
+    def __init__(self, initial_segments: list[str] | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._selected: list[str] = SettingsService.normalize_goal_segments(initial_segments)
+        self._actions: dict[str, QAction] = {}
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet(
+            f"QPushButton {{ text-align: left; padding: 0 12px; background: {theme.WHITE}; "
+            f"color: {theme.TEXT}; border: 1px solid {theme.BORDER}; border-radius: 8px; "
+            f"font-weight: 500; }}"
+            f"QPushButton:hover {{ border-color: {theme.ACCENT}; background: {theme.SURFACE_ALT}; }}"
+        )
+        self._menu = QMenu(self)
+        for key, label in _GOAL_SEGMENTS:
+            act = QAction(label, self._menu)
+            act.setCheckable(True)
+            act.setChecked(key in self._selected)
+            act.triggered.connect(lambda checked, k=key: self._on_toggle(k, checked))
+            self._menu.addAction(act)
+            self._actions[key] = act
+        self.clicked.connect(self._open_menu)
+        self._refresh_caption()
+
+    def _open_menu(self) -> None:
+        self._menu.setMinimumWidth(max(210, self.width()))
+        self._menu.exec(self.mapToGlobal(self.rect().bottomLeft()))
+
+    def _on_toggle(self, key: str, checked: bool) -> None:
+        if key == "all":
+            self._selected = ["all"]
+        else:
+            cur = [s for s in self._selected if s != "all"]
+            if checked and key not in cur:
+                cur.append(key)
+            elif not checked and key in cur:
+                cur.remove(key)
+            self._selected = SettingsService.normalize_goal_segments(cur)
+        self._sync_actions()
+        self._refresh_caption()
+
+    def _sync_actions(self) -> None:
+        for k, act in self._actions.items():
+            act.blockSignals(True)
+            act.setChecked(k in self._selected)
+            act.blockSignals(False)
+
+    def _refresh_caption(self) -> None:
+        text = _format_segments_label(self._selected, short=(len(self._selected) > 1))
+        if len(self._selected) > 2:
+            text = f"{_SEGMENT_SHORT_LABELS.get(self._selected[0], self._selected[0])} + {len(self._selected) - 1} bölüm"
+        self.setText(f"{text}  ▾")
+        self.setToolTip(_format_segments_label(self._selected, short=False))
+
+    def selected_segments(self) -> list[str]:
+        return list(self._selected)
+
+    def set_segments(self, segments: list[str]) -> None:
+        self._selected = SettingsService.normalize_goal_segments(segments)
+        self._sync_actions()
+        self._refresh_caption()
 
 _GOAL_PRESETS = (
     ("Satyş (Ştuk)", "sales", "piece", "20000"),
@@ -461,10 +544,9 @@ class SettingsPage(QWidget):
         for k, lbl in _GOAL_METRICS:
             self.goal_metric_combo.addItem(lbl, k)
 
-        self.goal_segment_combo = style_combo(QComboBox())
-        _std_field(self.goal_segment_combo)
-        for k, lbl in _GOAL_SEGMENTS:
-            self.goal_segment_combo.addItem(lbl, k)
+        self.goal_segment_picker = _MultiSegmentPicker(["all"])
+        _std_field(self.goal_segment_picker)
+        self.goal_segment_picker.setMinimumWidth(180)
 
         self.goal_target_spin = QDoubleSpinBox()
         _std_field(self.goal_target_spin)
@@ -485,7 +567,7 @@ class SettingsPage(QWidget):
 
         add_row.addWidget(self.goal_label_input, 2)
         add_row.addWidget(self.goal_metric_combo, 1)
-        add_row.addWidget(self.goal_segment_combo, 2)
+        add_row.addWidget(self.goal_segment_picker, 2)
         add_row.addWidget(self.goal_target_spin, 1)
         add_row.addWidget(self.goal_curr_combo)
         add_row.addWidget(add_goal_btn)
@@ -497,10 +579,11 @@ class SettingsPage(QWidget):
         ])
         configure_table(self.goals_table, stretch_col=1, row_height=42)
         align_numeric_columns(self.goals_table, (4,))
-        for col, width in ((0, 62), (2, 88), (3, 150), (4, 130), (5, 74), (6, 44)):
+        for col, width in ((0, 62), (2, 88), (3, 200), (4, 130), (5, 74), (6, 44)):
             self.goals_table.setColumnWidth(col, width)
         self.goals_table.setMinimumHeight(210)
         self.goals_table.itemChanged.connect(self._on_goal_table_changed)
+        self.goals_table.cellClicked.connect(self._on_goal_cell_clicked)
         goals_card.body.addWidget(self.goals_table, 1)
 
         root.addWidget(goals_card, 1)
@@ -1141,11 +1224,13 @@ class SettingsPage(QWidget):
     # ── Custom Monthly Goals Management ───────────────────────────────
 
     def _add_goal_preset(self, label: str, metric: str, segment: str, target: str) -> None:
+        segs = SettingsService.normalize_goal_segments([segment])
         self._goals_list.append({
             "id": f"goal_{uuid4().hex[:6]}",
             "label": label,
             "metric": metric,
-            "segment": segment,
+            "segments": segs,
+            "segment": segs[0],
             "target": target,
             "currency": "TMT",
             "enabled": True,
@@ -1154,18 +1239,20 @@ class SettingsPage(QWidget):
 
     def _add_custom_goal(self) -> None:
         metric = self.goal_metric_combo.currentData() or "sales"
-        segment = self.goal_segment_combo.currentData() or "all"
+        segments = self.goal_segment_picker.selected_segments()
         curr = self.goal_curr_combo.currentText()
         tgt = Decimal(f"{self.goal_target_spin.value():.2f}")
         if tgt <= 0:
             QMessageBox.warning(self, "Nädogry mukdar", "Maksat mukdary noldan uly bolmaly.")
             return
-        lbl = self.goal_label_input.text().strip() or f"{_METRIC_LABELS[metric]} ({_SEGMENT_LABELS[segment]})"
+        seg_text = _format_segments_label(segments, short=(len(segments) > 1))
+        lbl = self.goal_label_input.text().strip() or f"{_METRIC_LABELS[metric]} ({seg_text})"
         self._goals_list.append({
             "id": f"goal_{uuid4().hex[:6]}",
             "label": lbl,
             "metric": metric,
-            "segment": segment,
+            "segments": segments,
+            "segment": segments[0],
             "target": f"{tgt:.2f}",
             "currency": curr,
             "enabled": True,
@@ -1209,7 +1296,12 @@ class SettingsPage(QWidget):
                 c_met.setFlags(c_met.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 c_met.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
-                c_seg = QTableWidgetItem(_SEGMENT_LABELS.get(g.get("segment", "all"), "Ählisi"))
+                segs = SettingsService.normalize_goal_segments(
+                    g.get("segments"), str(g.get("segment", "all"))
+                )
+                seg_disp = _format_segments_label(segs, short=(len(segs) > 1))
+                c_seg = QTableWidgetItem(f"{seg_disp} ▾")
+                c_seg.setToolTip(f"{_format_segments_label(segs, short=False)} (üýtgetmek üçin basyň)")
                 c_seg.setFlags(c_seg.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 c_seg.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -1256,6 +1348,43 @@ class SettingsPage(QWidget):
         if 0 <= idx < len(self._goals_list):
             self._goals_list.pop(idx)
             self._persist_goals()
+
+    def _on_goal_cell_clicked(self, row: int, col: int) -> None:
+        if col != 3 or not (0 <= row < len(self._goals_list)):
+            return
+        g = self._goals_list[row]
+        current = SettingsService.normalize_goal_segments(
+            g.get("segments"), str(g.get("segment", "all"))
+        )
+        menu = QMenu(self)
+        actions: dict[str, QAction] = {}
+        for key, label in _GOAL_SEGMENTS:
+            act = QAction(label, menu)
+            act.setCheckable(True)
+            act.setChecked(key in current)
+            menu.addAction(act)
+            actions[key] = act
+
+        def _toggle(k: str, on: bool) -> None:
+            nonlocal current
+            if k == "all":
+                current = ["all"]
+            else:
+                cur = [s for s in current if s != "all"]
+                if on and k not in cur:
+                    cur.append(k)
+                elif not on and k in cur:
+                    cur.remove(k)
+                current = SettingsService.normalize_goal_segments(cur)
+            g["segments"] = current
+            g["segment"] = current[0]
+            self._persist_goals()
+
+        for key, act in actions.items():
+            act.triggered.connect(lambda checked, k=key: _toggle(k, checked))
+
+        rect = self.goals_table.visualItemRect(self.goals_table.item(row, col))
+        menu.exec(self.goals_table.viewport().mapToGlobal(rect.bottomLeft()))
 
     def _on_goal_table_changed(self, item: QTableWidgetItem) -> None:
         if self._updating_goals_table:
